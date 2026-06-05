@@ -1,0 +1,3 @@
+job_url,priority,notes,pipeline_status,next_action
+https://jobs.example.com/acme/software-engineer-123,normal,Fake demo row,ready_for_review,Review draft and LinkedIn note
+

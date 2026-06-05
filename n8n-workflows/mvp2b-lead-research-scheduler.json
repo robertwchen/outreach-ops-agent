@@ -1,0 +1,104 @@
+{
+  "id": "mvp2bLeadResearchScheduler",
+  "name": "MVP2B Lead Research Scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "w2bs0000-0000-4000-8000-000000000001",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { payload: { process_next: true, source: 'scheduler' } } }];"
+      },
+      "id": "w2bs0000-0000-4000-8000-000000000002",
+      "name": "Build Lead Research Tick",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "{{LOCAL_N8N_BASE_URL}}/webhook/process_lead_research",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.payload }}",
+        "options": {
+          "timeout": 870000
+        }
+      },
+      "id": "w2bs0000-0000-4000-8000-000000000003",
+      "name": "Call Lead Research Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        240,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Build Lead Research Tick",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Research Tick": {
+      "main": [
+        [
+          {
+            "node": "Call Lead Research Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 900
+  },
+  "active": false,
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

@@ -1,0 +1,466 @@
+{
+  "id": "mvp3ClayContactReturn",
+  "name": "MVP 3 - Clay Contact Return",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "clay_contact_return",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-000000000001",
+      "name": "Clay Contact Return Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 3 — Clay Contact Return\n// Parses the inbound Clay webhook body, normalizes the job URL with the SAME\n// rules as MVP 1, derives first/last name, builds a stable contact_id, and\n// records basic validation flags. Runs once for all items (single inbound row).\n\nconst TRACKING_PARAMS = new Set([\n  \"utm_source\",\n  \"utm_medium\",\n  \"utm_campaign\",\n  \"utm_term\",\n  \"utm_content\",\n  \"ref\",\n  \"gh_src\",\n  \"source\",\n]);\n\nfunction normalizeJobUrl(rawUrl) {\n  if (!rawUrl || typeof rawUrl !== \"string\") return \"\";\n\n  const withoutHash = rawUrl.trim().split(\"#\")[0];\n  if (!withoutHash) return \"\";\n  const withProtocol = /^[a-zA-Z][a-zA-Z\\d+\\-.]*:/.test(withoutHash)\n    ? withoutHash\n    : `https://${withoutHash}`;\n  const match = withProtocol.match(/^([a-zA-Z][a-zA-Z\\d+\\-.]*:\\/\\/)([^/?#]+)([^?#]*)(?:\\?([^#]*))?$/);\n  if (!match) return rawUrl.trim();\n\n  let protocol = match[1].toLowerCase();\n  let host = match[2].toLowerCase();\n  let pathname = match[3] || \"/\";\n  const query = match[4] || \"\";\n\n  if ((protocol === \"https://\" && host.endsWith(\":443\")) || (protocol === \"http://\" && host.endsWith(\":80\"))) {\n    host = host.replace(/:(443|80)$/, \"\");\n  }\n\n  const keptParams = query\n    .split(\"&\")\n    .filter(Boolean)\n    .map((part) => {\n      const equalsIndex = part.indexOf(\"=\");\n      const key = equalsIndex === -1 ? part : part.slice(0, equalsIndex);\n      const value = equalsIndex === -1 ? \"\" : part.slice(equalsIndex + 1);\n      return [key, value];\n    })\n    .filter(([key]) => !TRACKING_PARAMS.has(decodeURIComponent(key.replace(/\\+/g, \" \")).toLowerCase()))\n    .sort(([aKey, aValue], [bKey, bValue]) => {\n      const keyCompare = aKey.localeCompare(bKey);\n      return keyCompare || aValue.localeCompare(bValue);\n    });\n\n  if (pathname.length > 1) {\n    pathname = pathname.replace(/\\/+$/, \"\");\n  }\n\n  const normalizedQuery = keptParams\n    .map(([key, value]) => (value ? `${key}=${value}` : key))\n    .join(\"&\");\n\n  return `${protocol}${host}${pathname === \"/\" ? \"\" : pathname}${normalizedQuery ? `?${normalizedQuery}` : \"\"}`;\n}\n\nfunction slug(value) {\n  return String(value || \"\")\n    .toLowerCase()\n    .trim()\n    .replace(/^https?:\\/\\//, \"\")\n    .replace(/\\/+$/, \"\")\n    .replace(/[^a-z0-9]+/g, \"-\")\n    .replace(/^-+|-+$/g, \"\");\n}\n\nconst input = $json.body ?? $json;\n\nconst normalizedKeys = {};\nfor (const key of Object.keys(input || {})) {\n  normalizedKeys[String(key).toLowerCase().replace(/[^a-z0-9]+/g, \"_\").replace(/^_+|_+$/g, \"\")] = input[key];\n}\nfunction pick() {\n  for (const key of arguments) {\n    if (Object.prototype.hasOwnProperty.call(input, key) && input[key] != null && String(input[key]).trim() !== \"\") return input[key];\n    const normalized = String(key).toLowerCase().replace(/[^a-z0-9]+/g, \"_\").replace(/^_+|_+$/g, \"\");\n    if (Object.prototype.hasOwnProperty.call(normalizedKeys, normalized) && normalizedKeys[normalized] != null && String(normalizedKeys[normalized]).trim() !== \"\") {\n      return normalizedKeys[normalized];\n    }\n  }\n  return \"\";\n}\n\nconst full_name = String(pick(\"full_name\", \"Full Name\", \"Name\", \"name\", \"Person Name\", \"person_name\")).trim();\nconst linkedin_url = String(pick(\n  \"linkedin_url\", \"LinkedIn URL\", \"Linkedin URL\", \"LinkedIn Profile\", \"Person LinkedIn\", \"linkedin\", \"profile_url\", \"Profile URL\"\n)).trim();\nconst email = String(pick(\"email\", \"Email\", \"Work Email\", \"Professional Email\", \"email_address\", \"Email Address\")).trim();\nconst clay_mode = String(pick(\"clay_mode\", \"Clay Mode\", \"clayMode\")).trim();\nconst clay_payload_kind = String(pick(\"clay_payload_kind\", \"Clay Payload Kind\", \"clayPayloadKind\")).trim();\n\nlet company_domain = String(pick(\n  \"company_domain\", \"Company Domain\", \"Company Website Domain\", \"Domain\", \"domain\", \"companyDomain\"\n)).trim().toLowerCase().replace(/^https?:\\/\\//, \"\").replace(/^www\\./, \"\").replace(/\\/.*$/, \"\");\n\n// Safe fallback only: derive a business domain from Work Email when Clay omitted\n// company_domain. Never use common free/personal email providers as company domains.\nconst freeEmailDomains = new Set([\n  \"gmail.com\", \"googlemail.com\", \"yahoo.com\", \"outlook.com\", \"hotmail.com\",\n  \"live.com\", \"msn.com\", \"icloud.com\", \"me.com\", \"aol.com\",\n  \"proton.me\", \"protonmail.com\", \"gmx.com\", \"mail.com\", \"yandex.com\", \"zoho.com\",\n]);\nconst emailDomain = email.includes(\"@\") ? email.split(\"@\").pop().trim().toLowerCase() : \"\";\nif (!company_domain && emailDomain && !freeEmailDomains.has(emailDomain)) {\n  company_domain = emailDomain;\n}\n\n// Derive first/last name if Clay did not send them split out.\nlet first_name = String(pick(\"first_name\", \"First Name\", \"firstName\")).trim();\nlet last_name = String(pick(\"last_name\", \"Last Name\", \"lastName\")).trim();\nif (!first_name && !last_name && full_name) {\n  const parts = full_name.split(/\\s+/);\n  first_name = parts[0] || \"\";\n  last_name = parts.slice(1).join(\" \") || \"\";\n}\n\nconst job_url = String(pick(\"job_url\", \"Job URL\", \"Job Url\", \"jobUrl\", \"job link\", \"Job Link\")).trim();\nconst normalized_job_url =\n  String(pick(\"normalized_job_url\", \"Normalized Job URL\", \"normalizedJobUrl\")).trim() || normalizeJobUrl(job_url);\n\n// Stable contact_id: company_domain + linkedin (preferred) or + full_name.\nconst idBasis = linkedin_url ? slug(linkedin_url) : slug(full_name);\nconst contact_id = company_domain && idBasis ? `${slug(company_domain)}__${idBasis}` : \"\";\n\n// Basic validation per MVP 3 spec.\nconst missing_domain = !company_domain;\nconst missing_identity = !full_name && !linkedin_url;\nconst missing_job_url = !normalized_job_url;\nconst missing_email = !email;\nconst invalid_clay_mode = clay_mode !== \"email_enrichment_only_for_selected_people\";\nconst is_valid = !missing_domain && !missing_identity && !missing_job_url && !missing_email && !invalid_clay_mode;\n\nconst validation_reason = missing_domain\n  ? \"missing company_domain\"\n  : missing_identity\n  ? \"missing both full_name and linkedin_url\"\n  : missing_job_url\n  ? \"missing job_url or normalized_job_url\"\n  : missing_email\n  ? \"missing Work Email\"\n  : invalid_clay_mode\n  ? \"invalid or missing clay_mode\"\n  : \"\";\n\nreturn [\n  {\n    json: {\n      // Raw / normalized contact fields\n      job_url,\n      normalized_job_url,\n      company: String(pick(\"company\", \"Company\", \"Company Name\", \"company_name\")).trim(),\n      company_domain,\n      full_name,\n      first_name,\n      last_name,\n      title: String(pick(\"title\", \"Title\", \"Job Title\", \"Person Title\", \"Current Title\", \"current_title\")).trim(),\n      contact_type: String(pick(\"contact_type\", \"Contact Type\", \"contactType\", \"persona\", \"Persona\")).trim(),\n      linkedin_url,\n      email,\n      email_source: String(pick(\"email_source\", \"Email Source\", \"source\") || (email ? \"Clay Work Email Waterfall\" : \"\")).trim(),\n      email_confidence: String(pick(\"email_confidence\", \"Email Confidence\", \"confidence\", \"email_status\", \"Email Status\")).trim(),\n      clay_status: String(pick(\"clay_status\", \"Clay Status\", \"status\") || \"enriched\").trim(),\n      clay_mode,\n      clay_payload_kind,\n      source_url: String(pick(\"source_url\", \"Source URL\", \"sourceUrl\")).trim(),\n      evidence_text: String(pick(\"evidence_text\", \"Evidence Text\", \"evidenceText\")).trim(),\n      why_this_person: String(pick(\"why_this_person\", \"Why This Person\", \"reason\", \"Reason\")).trim(),\n      selected_person_rank: String(pick(\"selected_person_rank\", \"Selected Person Rank\", \"selectedPersonRank\")).trim(),\n      // Derived\n      contact_id,\n      is_valid,\n      validation_reason,\n    },\n  },\n];\n"
+      },
+      "id": "c3000000-0000-4000-8000-000000000002",
+      "name": "Extract Contact Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnFirstMatch"
+        }
+      },
+      "id": "c3000000-0000-4000-8000-000000000003",
+      "name": "Lookup Job Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -720,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "company_domain",
+              "lookupValue": "={{ $('Extract Contact Fields').first().json.company_domain }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnAllMatches"
+        }
+      },
+      "id": "c3000000-0000-4000-8000-000000000004",
+      "name": "Lookup Existing Contacts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -480,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 3 — Clay Contact Return\n// Decides what to do with ONE inbound contact: store, skip (invalid / duplicate /\n// do_not_contact / limit). Reads the contact from Extract Contact Fields, the job\n// row from Lookup Job Row (for priority + max contacts), and existing contacts\n// from Lookup Existing Contacts (for dedup + per-job limit). Runs once.\n\nconst contact = $(\"Extract Contact Fields\").first().json;\n\nconst jobRows = $(\"Lookup Job Row\").all().map((i) => i.json).filter((r) => r && r.normalized_job_url);\nconst existingContacts = $(\"Lookup Existing Contacts\")\n  .all()\n  .map((i) => i.json)\n  .filter((r) => r && r.company_domain);\n\nfunction lc(v) {\n  return String(v || \"\").trim().toLowerCase();\n}\nfunction slug(value) {\n  return String(value || \"\")\n    .toLowerCase()\n    .trim()\n    .replace(/^https?:\\/\\//, \"\")\n    .replace(/\\/+$/, \"\")\n    .replace(/[^a-z0-9]+/g, \"-\")\n    .replace(/^-+|-+$/g, \"\");\n}\nfunction isTrue(v) {\n  return v === true || lc(v) === \"true\";\n}\n\nconst WORKFLOW_NAME = \"MVP 3 - Clay Contact Return\";\nconst NORM_JOB_URL = contact.normalized_job_url;\n\n// --- Job priority + per-job contact limit ---\nconst jobRow = jobRows.find((r) => lc(r.normalized_job_url) === lc(NORM_JOB_URL)) || jobRows[0] || {};\nconst jobPriority = lc(jobRow.priority) || \"normal\";\nconst maxContacts = jobPriority === \"high\" ? 3 : 2;\n\n// Existing contacts already stored for THIS job.\nconst sameJobContacts = existingContacts.filter(\n  (r) => lc(r.normalized_job_url) === lc(NORM_JOB_URL)\n);\nconst existingCount = sameJobContacts.length;\n\n// --- Duplicate detection (company_domain + linkedin) OR (company_domain + full_name) ---\nconst cDomain = lc(contact.company_domain);\nconst cLinkedin = slug(contact.linkedin_url);\nconst cName = lc(contact.full_name);\n\nconst duplicateRow = existingContacts.find((r) => {\n  const rDomain = lc(r.company_domain);\n  if (!rDomain || rDomain !== cDomain) return false;\n  const linkedinMatch = cLinkedin && slug(r.linkedin_url) === cLinkedin;\n  const nameMatch = cName && lc(r.full_name) === cName;\n  return linkedinMatch || nameMatch;\n});\n\n// --- Decision ---\nlet decision;\nif (!contact.is_valid) {\n  decision = \"skip_invalid\";\n} else if (duplicateRow && isTrue(duplicateRow.do_not_contact)) {\n  decision = \"skip_do_not_contact\";\n} else if (duplicateRow) {\n  decision = \"skip_duplicate\";\n} else if (existingCount >= maxContacts) {\n  decision = \"skip_limit\";\n} else {\n  decision = \"store\";\n}\n\nconst shouldStore = decision === \"store\";\n\n// --- Basic priority_score (no ranking model — simple deterministic tiers) ---\nfunction basicPriorityScore() {\n  const t = lc(contact.contact_type) + \" \" + lc(contact.title);\n  let score = 50;\n  if (/founder|cofounder|founding/.test(t)) score = 100;\n  else if (/head of|vp|director|lead|manager/.test(t)) score = 80;\n  else if (/recruit/.test(t)) score = 70;\n  if (contact.email) score += 10;\n  if (contact.linkedin_url) score += 5;\n  if (jobPriority === \"high\") score += 10;\n  return Math.min(score, 100);\n}\n\n// --- Jobs status update ---\nlet jobStatusUpdate = \"\";\nif (shouldStore) {\n  jobStatusUpdate = \"contacts_ready\";\n} else if (decision === \"skip_invalid\" && NORM_JOB_URL && existingCount === 0) {\n  jobStatusUpdate = \"no_valid_contacts\";\n}\n// duplicate / do_not_contact / limit => leave job status unchanged (job already has contacts)\n\n// --- Log action text ---\nconst who = contact.full_name || contact.linkedin_url || \"unknown contact\";\nconst ACTIONS = {\n  store: `Contact stored: ${who} (${contact.title || \"no title\"}) for ${contact.company || cDomain}`,\n  skip_invalid: `Contact skipped (invalid): ${contact.validation_reason}`,\n  skip_duplicate: `Contact skipped (duplicate): ${who}`,\n  skip_do_not_contact: `Contact skipped (do_not_contact=TRUE): ${who}`,\n  skip_limit: `Contact skipped (limit reached, max=${maxContacts}) for ${NORM_JOB_URL}`,\n};\n\nconst NEXT_ACTIONS = {\n  store: \"Review stored contact in Contacts tab. Do not send outreach until drafting + approval (MVP 4+) is built.\",\n  skip_invalid: \"Inspect Clay callback fields — expected Work Email, company_domain, identity, normalized_job_url, and selected-person clay_mode.\",\n  skip_duplicate: \"\",\n  skip_do_not_contact: \"Contact is flagged do_not_contact=TRUE in Contacts. Leave as-is.\",\n  skip_limit: `Job already has ${existingCount} of max ${maxContacts} contacts. Raise priority to 'high' for more.`,\n};\n\n// Contacts row (only consumed when shouldStore = true).\nconst contactRow = {\n  contact_id: contact.contact_id,\n  job_url: contact.job_url,\n  normalized_job_url: NORM_JOB_URL,\n  company: contact.company,\n  company_domain: contact.company_domain,\n  full_name: contact.full_name,\n  first_name: contact.first_name,\n  last_name: contact.last_name,\n  title: contact.title,\n  contact_type: contact.contact_type,\n  linkedin_url: contact.linkedin_url,\n  email: contact.email,\n  email_source: contact.email_source,\n  email_confidence: contact.email_confidence,\n  clay_status: contact.clay_status,\n  priority_score: basicPriorityScore(),\n  why_this_person: contact.why_this_person,\n  do_not_contact: false,\n  last_contacted_at: \"\",\n  notes: \"\",\n};\n\nreturn [\n  {\n    json: {\n      // routing\n      decision,\n      should_store: shouldStore,\n      job_status_update: jobStatusUpdate,\n      max_contacts: maxContacts,\n      existing_count: existingCount,\n      // contact row for upsert\n      ...contactRow,\n      // log fields\n      timestamp: new Date().toISOString(),\n      workflow_name: WORKFLOW_NAME,\n      action_taken: ACTIONS[decision],\n      success: decision !== \"skip_invalid\",\n      error_message: decision === \"skip_invalid\" ? contact.validation_reason : \"\",\n      next_required_manual_action: NEXT_ACTIONS[decision] || \"\",\n    },\n  },\n];\n"
+      },
+      "id": "c3000000-0000-4000-8000-000000000005",
+      "name": "Validate + Dedupe + Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c3000000-0000-4000-8000-000000000006-c1",
+              "leftValue": "={{ $json.should_store }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-000000000006",
+      "name": "IF Should Store",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "contact_id": "={{ $json.contact_id }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "company": "={{ $json.company }}",
+            "company_domain": "={{ $json.company_domain }}",
+            "full_name": "={{ $json.full_name }}",
+            "first_name": "={{ $json.first_name }}",
+            "last_name": "={{ $json.last_name }}",
+            "title": "={{ $json.title }}",
+            "contact_type": "={{ $json.contact_type }}",
+            "linkedin_url": "={{ $json.linkedin_url }}",
+            "email": "={{ $json.email }}",
+            "email_source": "={{ $json.email_source }}",
+            "email_confidence": "={{ $json.email_confidence }}",
+            "clay_status": "={{ $json.clay_status }}",
+            "priority_score": "={{ $json.priority_score }}",
+            "why_this_person": "={{ $json.why_this_person }}",
+            "do_not_contact": "={{ $json.do_not_contact }}",
+            "last_contacted_at": "={{ $json.last_contacted_at }}",
+            "notes": "={{ $json.notes }}"
+          },
+          "matchingColumns": [
+            "contact_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-000000000007",
+      "name": "Upsert Contacts Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        240,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c3000000-0000-4000-8000-000000000008-c1",
+              "leftValue": "={{ $('Validate + Dedupe + Decide').first().json.job_status_update }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-000000000008",
+      "name": "IF Update Job Status",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Validate + Dedupe + Decide').first().json.normalized_job_url }}",
+            "status": "={{ $('Validate + Dedupe + Decide').first().json.job_status_update }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-000000000009",
+      "name": "Update Jobs Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        720,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Validate + Dedupe + Decide').first().json.timestamp }}",
+            "workflow_name": "={{ $('Validate + Dedupe + Decide').first().json.workflow_name }}",
+            "job_url": "={{ $('Validate + Dedupe + Decide').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Validate + Dedupe + Decide').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Validate + Dedupe + Decide').first().json.action_taken }}",
+            "success": "={{ $('Validate + Dedupe + Decide').first().json.success }}",
+            "error_message": "={{ $('Validate + Dedupe + Decide').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Validate + Dedupe + Decide').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c3000000-0000-4000-8000-00000000000a",
+      "name": "Append Logs Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: $('Validate + Dedupe + Decide').first().json.success, decision: $('Validate + Dedupe + Decide').first().json.decision, stored: $('Validate + Dedupe + Decide').first().json.should_store, validation_error: $('Validate + Dedupe + Decide').first().json.error_message, contact_id: $('Validate + Dedupe + Decide').first().json.contact_id, normalized_job_url: $('Validate + Dedupe + Decide').first().json.normalized_job_url, job_status: $('Validate + Dedupe + Decide').first().json.job_status_update, existing_count: $('Validate + Dedupe + Decide').first().json.existing_count, max_contacts: $('Validate + Dedupe + Decide').first().json.max_contacts } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c3000000-0000-4000-8000-00000000000b",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Clay Contact Return Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Contact Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Contact Fields": {
+      "main": [
+        [
+          {
+            "node": "Lookup Job Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Job Row": {
+      "main": [
+        [
+          {
+            "node": "Lookup Existing Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Existing Contacts": {
+      "main": [
+        [
+          {
+            "node": "Validate + Dedupe + Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate + Dedupe + Decide": {
+      "main": [
+        [
+          {
+            "node": "IF Should Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Should Store": {
+      "main": [
+        [
+          {
+            "node": "Upsert Contacts Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Update Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Contacts Row": {
+      "main": [
+        [
+          {
+            "node": "IF Update Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Update Job Status": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Logs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status": {
+      "main": [
+        [
+          {
+            "node": "Append Logs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs Row": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

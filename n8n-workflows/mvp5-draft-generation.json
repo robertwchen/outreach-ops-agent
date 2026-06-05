@@ -1,0 +1,625 @@
+{
+  "id": "mvp5DraftGeneration",
+  "name": "MVP 5 - Draft Generation",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate_draft",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-000000000001",
+      "name": "Draft Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1400,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 5 — Draft Generation\n// Parses the trigger body: { normalized_job_url, contact_id, force_regenerate }.\n// Runs once.\n\nconst input = $json.body ?? $json;\n\nconst normalized_job_url = String(input.normalized_job_url || \"\").trim();\nif (!normalized_job_url) {\n  throw new Error(\"normalized_job_url is required to generate a draft.\");\n}\n\nconst contact_id = String(input.contact_id || \"\").trim();\nconst force_regenerate =\n  input.force_regenerate === true ||\n  String(input.force_regenerate).trim().toLowerCase() === \"true\";\n\nreturn [\n  {\n    json: { normalized_job_url, contact_id, force_regenerate },\n  },\n];\n"
+      },
+      "id": "c5000000-0000-4000-8000-000000000002",
+      "name": "Extract Draft Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Public-safe sample context for draft generation.\n// Replace this node with your local voice examples after importing the workflow.\nconst voice = {\n  tone: \"direct, concrete, practical\",\n  rules: [\n    \"Use specific evidence from the job and company.\",\n    \"Keep outreach short.\",\n    \"Do not invent personal connections.\",\n    \"Keep LinkedIn manual.\"\n  ]\n};\n\nconst priorColdEmails = `# Fake Cold Email References\n\nSubject: quick question about software engineer role at Acme Robotics\n\nHi Jordan,\n\nI came across the software engineer role at Acme Robotics and wanted to reach out because the product sits close to sensors, hardware, and real customer workflows.\n\nI have been building automation systems that connect scraping, AI research, spreadsheets, and approval queues into one workflow. That made this role stand out to me because it looks close to the kind of practical engineering I enjoy.\n\nI would be super grateful for a quick convo or happy to be pointed to whoever handles hiring for this role.\n\nSincerely,\nDemo User\nportfolio.example.com`.trim();\n\nconst priorLinkedinNotes = `# Fake LinkedIn Note References\n\nHi Jordan, I saw the software engineer role at Acme Robotics and wanted to connect. I like roles where software touches real operations, not only dashboards. I would be glad to learn more.`.trim();\n\nconst projectBlurbs = {\n  automation_pipeline: \"I built an outreach operations pipeline with n8n, Google Sheets, Clay, Gmail, and an AI lead research worker. The useful part was keeping each handoff explicit and approval-gated.\",\n  full_stack_project: \"I built a full-stack operations tool where rows, approvals, external callbacks, and scheduled actions had to stay in sync.\",\n  hardware_interest: \"I am interested in roles where software connects to hardware, sensors, field workflows, or physical systems.\"\n};\n\nconst signature = {\n  signoff: \"Sincerely,\",\n  name: \"Demo User\",\n  site: \"portfolio.example.com\"\n};\n\nreturn [{ json: { voice, prior_cold_emails: priorColdEmails, prior_linkedin_notes: priorLinkedinNotes, project_blurbs: projectBlurbs, signature } }];\n"
+      },
+      "id": "c5000000-0000-4000-8000-000000000003",
+      "name": "Reference Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $('Extract Draft Input').first().json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnFirstMatch"
+        }
+      },
+      "id": "c5000000-0000-4000-8000-000000000004",
+      "name": "Lookup Job Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -740,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $('Extract Draft Input').first().json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnAllMatches"
+        }
+      },
+      "id": "c5000000-0000-4000-8000-000000000005",
+      "name": "Lookup Contacts for Job",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -520,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $('Extract Draft Input').first().json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnAllMatches"
+        }
+      },
+      "id": "c5000000-0000-4000-8000-000000000006",
+      "name": "Lookup Existing Drafts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -300,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 5 — Draft Generation: Select Contact + Build Prompt\n// Picks the contact to draft for, checks for an existing draft (duplicate\n// prevention), chooses ONE angle, and builds the strict-JSON LLM prompt. Runs once.\n// Outcome is one of: generate | skip_duplicate | skip_no_contact.\n\nconst inp = $(\"Extract Draft Input\").first().json;\nconst NORM_JOB_URL = inp.normalized_job_url;\nconst reqContactId = inp.contact_id;\nconst forceRegenerate = inp.force_regenerate === true;\n\nconst jobRows = $(\"Lookup Job Row\").all().map((i) => i.json).filter((r) => r && r.normalized_job_url);\nconst contactRows = $(\"Lookup Contacts for Job\").all().map((i) => i.json).filter((r) => r && r.contact_id);\nconst draftRows = $(\"Lookup Existing Drafts\").all().map((i) => i.json).filter((r) => r && r.draft_id);\nconst ref = $(\"Reference Config\").first().json;\n\nfunction lc(v) { return String(v || \"\").trim().toLowerCase(); }\nfunction isTrue(v) { return v === true || lc(v) === \"true\"; }\nfunction slug(v) {\n  return String(v || \"\").toLowerCase().trim()\n    .replace(/^https?:\\/\\//, \"\").replace(/\\/+$/, \"\")\n    .replace(/[^a-z0-9]+/g, \"-\").replace(/^-+|-+$/g, \"\");\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : -1; }\n\nconst WORKFLOW_NAME = \"MVP 5 - Draft Generation\";\nconst job = jobRows.find((r) => lc(r.normalized_job_url) === lc(NORM_JOB_URL)) || jobRows[0] || {};\n\n// --- Contact selection ---\nconst sameJob = contactRows.filter((c) => lc(c.normalized_job_url) === lc(NORM_JOB_URL));\n\nfunction titleStrength(c) {\n  const t = lc(c.contact_type) + \" \" + lc(c.title);\n  if (/founder|co-?founder/.test(t)) return 5;\n  if (/head of|vp|director|lead/.test(t)) return 4;\n  if (/manager/.test(t)) return 3;\n  if (/recruit/.test(t)) return 2;\n  return 1;\n}\n\nlet contact = null;\nif (reqContactId) {\n  contact = sameJob.find((c) => lc(c.contact_id) === lc(reqContactId)) ||\n            contactRows.find((c) => lc(c.contact_id) === lc(reqContactId)) || null;\n} else {\n  const eligible = sameJob\n    .filter((c) => !isTrue(c.do_not_contact) && (c.email || c.linkedin_url))\n    .map((c, idx) => ({ c, idx }));\n  eligible.sort((a, b) => {\n    const s = num(b.c.priority_score) - num(a.c.priority_score);\n    if (s) return s;\n    const ea = a.c.email ? 1 : 0, eb = b.c.email ? 1 : 0;\n    if (eb - ea) return eb - ea;                       // prefer has email\n    const la = a.c.linkedin_url ? 1 : 0, lb = b.c.linkedin_url ? 1 : 0;\n    if (lb - la) return lb - la;                       // prefer has LinkedIn\n    const ts = titleStrength(b.c) - titleStrength(a.c);\n    if (ts) return ts;                                 // stronger title\n    return a.idx - b.idx;                              // earlier row\n  });\n  contact = eligible.length ? eligible[0].c : null;\n}\n\n// --- No usable contact ---\nif (!contact) {\n  return [{ json: {\n    outcome: \"skip_no_contact\",\n    should_generate: false,\n    draft_id: \"\",\n    normalized_job_url: NORM_JOB_URL,\n    timestamp: new Date().toISOString(),\n    workflow_name: WORKFLOW_NAME,\n    job_url: job.job_url || \"\",\n    action_taken: `Draft generation skipped: no eligible contact for ${NORM_JOB_URL}`,\n    success: true,\n    error_message: \"\",\n    next_required_manual_action: \"Run MVP 3/MVP 4 first, or pass a contact_id. Eligible = not do_not_contact AND has email or linkedin.\",\n  } }];\n}\n\n// --- Duplicate draft prevention ---\nconst draftId = `${slug(NORM_JOB_URL)}__${slug(contact.contact_id)}`;\nconst existingDraft = draftRows.find(\n  (d) => lc(d.draft_id) === lc(draftId) ||\n    (lc(d.normalized_job_url) === lc(NORM_JOB_URL) && lc(d.contact_id) === lc(contact.contact_id))\n);\n\nif (existingDraft && !forceRegenerate) {\n  return [{ json: {\n    outcome: \"skip_duplicate\",\n    should_generate: false,\n    draft_id: existingDraft.draft_id || draftId,\n    normalized_job_url: NORM_JOB_URL,\n    contact_id: contact.contact_id,\n    timestamp: new Date().toISOString(),\n    workflow_name: WORKFLOW_NAME,\n    job_url: job.job_url || \"\",\n    action_taken: `Draft already exists for ${contact.full_name || contact.contact_id} on ${NORM_JOB_URL} — skipped (force_regenerate=false)`,\n    success: true,\n    error_message: \"\",\n    next_required_manual_action: \"Pass force_regenerate=true to overwrite the existing draft.\",\n  } }];\n}\n\n// --- Angle selection: at most ONE. project_match (LLM tag) first, then role_type, then keywords. ---\nconst roleType = lc(job.role_type) || \"unknown\";\nconst projectMatch = lc(job.project_match);\nconst haystack = [job.project_match, job.keywords, job.requirements, job.role_title].map(lc).join(\" \");\n\nfunction pickAngle() {\n  // 1) explicit project_match tags from MVP 1\n  if (/turtlebot|ros2|serving robot|autonomous serving/.test(projectMatch)) return \"autonomous_serving_robot\";\n  if (/flying birdies/.test(projectMatch)) return \"flying_birdies\";\n  if (/kitchen master|eval|benchmark|failure case/.test(projectMatch)) return \"kitchen_master\";\n  if (/ml\\/cv|computer vision|video/.test(projectMatch)) return \"ml_cv_lab\";\n  if (/figure skating|grit|unusual performance/.test(projectMatch)) return \"figure_skating\";\n  if (/healthcare access/.test(projectMatch)) return \"healthcare_access_personal\";\n  if (/fde|customer problem/.test(projectMatch)) return \"fde_view\";\n  if (/full-?stack|product shipping/.test(projectMatch)) return \"tenant_payment_portal\";\n  // 2) role_type\n  if (roleType === \"defense_rf\") return /aerospace|space|flight|orbit|drone|quadcopter/.test(haystack) ? \"aerospace_interest\" : \"edge_hardware_interest\";\n  if (roleType === \"robotics\") return /ros|navigation|mobile robot|turtlebot|warehouse|logistics/.test(haystack) ? \"autonomous_serving_robot\" : \"flying_birdies\";\n  if (roleType === \"embedded_hardware\") return /drone|quadcopter|flight|mavlink|ardupilot/.test(haystack) ? \"vision_quadcopter\" : \"flying_birdies\";\n  if (roleType === \"healthcare_access\") return /sensor|wearable|clinical training|simulation|patient/.test(haystack) ? \"sensors_health_wearables_class\" : \"healthcare_access_personal\";\n  if (roleType === \"fde_solutions\" || roleType === \"consulting\") return /api|integration|etl|data movement|connector/.test(haystack) ? \"integrations_view\" : \"fde_view\";\n  if (roleType === \"startup_product_engineering\") return /founder|customers|revenue|onboarding|demos/.test(haystack) ? \"founder_motivation\" : \"tenant_payment_portal\";\n  if (roleType === \"machine_learning\") {\n    if (/eval|benchmark|rubric|failure|quality|safety/.test(haystack)) return \"kitchen_master\";\n    if (/video|media|broadcast|computer vision|opencv|ocr/.test(haystack)) return \"ml_cv_lab\";\n    return \"verint_ai_pr_review\";\n  }\n  // 3) keyword scan\n  if (/ci\\/cd|github actions|harness|devops|platform|developer tool|automation/.test(haystack)) return \"verint_automation\";\n  if (/agent|ai workflow|pr review|code review|signal|quality/.test(haystack)) return \"verint_ai_pr_review\";\n  if (/payment|stripe|invoice|lease|reporting|full-?stack|next\\.?js|supabase/.test(haystack)) return \"tenant_payment_portal\";\n  if (/embedded|firmware|pcb|sensor|hardware|mobile app|flutter|ios|android/.test(haystack)) return \"flying_birdies\";\n  if (/robot|ros|navigation|autonomous/.test(haystack)) return \"autonomous_serving_robot\";\n  if (/healthcare|patient|clinical|care|insurance|clinic|referral/.test(haystack)) return \"healthcare_access_personal\";\n  if (/forward deployed|solutions engineer|implementation|customer-facing|technical consultant/.test(haystack)) return \"fde_view\";\n  if (/\\bai\\b|\\bml\\b|llm|eval|benchmark/.test(haystack)) return \"verint_ai_pr_review\";\n  if (/startup|seed|series a|early stage|ship fast|0 to 1|0-1|founder/.test(haystack)) return \"founder_motivation\";\n  return \"tenant_payment_portal\"; // default safe angle\n}\n\nconst angleKey = pickAngle();\nconst blurbs = ref.project_blurbs || {};\nconst angleBlurb = blurbs[angleKey] || \"\";\n\nconst contactName = contact.full_name || [contact.first_name, contact.last_name].filter(Boolean).join(\" \") || \"\";\n\n// the user's signature is fixed. Every real email ends with EXACTLY this block and\n// nothing after it: no \"Thanks,\", no \"Portfolio:\", no email line, no links, no\n// second signoff, no test-mode text. enforceSignature() in parse_build_draft_row\n// also re-applies this deterministically, so the LLM only has to get close.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nconst sigLines = CANONICAL_SIGNATURE;\n\n// Recruiter vs founder/lead changes the LinkedIn note framing.\nconst contactKindText = lc(contact.contact_type) + \" \" + lc(contact.title);\nconst contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(contactKindText)\n  ? \"recruiter\"\n  : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(contactKindText)\n    ? \"founder_or_lead\"\n    : \"other\";\n\n// --- Build prompts ---\nconst systemPrompt = `You write cold outreach for Demo User, a new-grad engineer doing a targeted job search. Match the user's voice from the reference material. Do NOT copy any example word-for-word. Output STRICT JSON only — no markdown, no commentary.\n\nVOICE (most important):\n- Treat THE USER'S VOICE as the main style source. Sound like a real person who noticed one real thing, not a recruiter and not a cover letter.\n- Prefer \"I recently applied for the [role] and wanted to reach out directly\" over polished recruiter-speak.\n- Use ONE concrete reason the role/company stood out. Not three. Not a neat list.\n- Add real context only when the inputs support it (alumni, culture, training, growth, why it looks like a good place to build a technical foundation). Never invent alumni, facts, or metrics. Only mention hearing good things from alumni if the inputs say so.\n- Simple and direct, short paragraphs, not cover-letter style. If a sentence could be sent to any company, cut it.\n\nCOLD EMAIL RULES:\n- 90 to 150 words MAX in email_body. Shorter is better.\n- Short paragraphs separated by a blank line. Never one collapsed block.\n- Open by saying he applied / saw the role and wanted to reach out directly.\n- ONE concrete role/company reason. At most ONE project/story angle, and only if it genuinely fits (else project_used=\"none\").\n- If the selected angle's blurb includes a URL (for example a GitHub link), include that exact link naturally in the sentence where you mention the project, like the prior emails do. Never invent or alter a link.\n- One natural resume line near the end, like \"I attached my resume for context.\" Do not say \"attached below\" and do not force it.\n- In most emails, use this exact low-pressure ask before the signature: \"I’d be super grateful for a quick convo or happy to be pointed to whoever handles hiring for this role.\" Omit or lightly adapt it only when it clearly does not fit the recipient or context. Do not use it in the LinkedIn note.\n- The occasional short recruiter-style reference is an extra option, not the default structure. Keep varying the rest of the email using the user's existing voice and references.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n- Do NOT add \"Thanks,\", \"Best,\", a \"Portfolio:\" line, an email address, LinkedIn/GitHub links, a second signoff, or any test-mode text. The signature is the last thing in the body.\n\nLINKEDIN NOTE RULES:\n- 250 to 300 characters MAX in linkedin_note. Count characters, not words.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- If the contact is a RECRUITER: it is fine to say he applied and wanted to reach out directly.\n- If the contact is a FOUNDER or ENGINEERING LEAD: focus on the technical/product reason, not the application.\n- Never use: \"I'd like to connect and learn about next steps\", \"connect and learn\", \"next steps\", \"best way to proceed\", \"would appreciate any advice\", \"excited to apply\", \"aligns with my background\", \"strong fit\", \"would love to learn more\", generic \"innovative work\", \"I would love to connect and learn more about your journey\".\n\nBANNED PHRASES (never use, in any form):\n\"I am excited to apply\", \"excited to apply\", \"aligns perfectly\", \"aligns with my background\", \"passionate about leveraging\", \"innovative solutions\", \"innovative work\", \"cutting-edge technology\", \"dynamic team\", \"unique opportunity\", \"strong fit\", \"strong fit for my background\", \"I'd like to connect and learn about next steps\", \"connect and learn\", \"learn about next steps\", \"advice on next steps\", \"next steps\", \"best way to proceed\", \"advice on the best way to proceed\", \"would appreciate any advice\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\",\n  \"reasoning_summary\": \"\",\n  \"project_used\": \"\",\n  \"style_notes\": \"\"\n}\n- email_subject: short, specific, lowercase-ish, no clickbait.\n- reasoning_summary: 1-2 sentences on why this approach fits this contact.\n- project_used: the angle key you actually used, or \"none\".\n- style_notes: 1 sentence on the voice choices you made.`;\n\nconst userPrompt = `Write the cold email and LinkedIn note.\n\nCOMPANY: ${job.company || \"\"}\nROLE: ${job.role_title || \"\"}\nLOCATION: ${job.location || \"\"}\nROLE_TYPE: ${roleType}\nWHY THIS ROLE STOOD OUT (from intake): ${job.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${job.requirements || \"\"}\nKEYWORDS: ${job.keywords || \"\"}\n\nCONTACT:\n- Name: ${contactName}\n- Title: ${contact.title || \"\"}\n- Type: ${contact.contact_type || \"\"}\n- Contact kind (controls LinkedIn note framing): ${contactKind}\n- Why this person (ranking note): ${contact.why_this_person || \"\"}\n- Has email: ${contact.email ? \"yes\" : \"no\"} | Has LinkedIn: ${contact.linkedin_url ? \"yes\" : \"no\"}\n\nSELECTED ANGLE (use at most this one, only if it genuinely fits — else project_used=\"none\"):\n- angle key: ${angleKey}\n- blurb: ${angleBlurb}\n\nTHE USER'S VOICE (match, do not copy):\n${ref.voice || \"\"}\n\nPRIOR COLD EMAILS (learn rhythm only, do not copy):\n${ref.prior_cold_emails || \"\"}\n\nPRIOR LINKEDIN NOTES (learn style only, do not copy):\n${ref.prior_linkedin_notes || \"\"}\n\nSIGNATURE — end email_body with EXACTLY this and nothing after it:\n${sigLines}\n\nATTACHMENT:\nthe user's resume is attached automatically by the Gmail workflow as resume.pdf. Mention it once, naturally (for example \"I attached my resume for context\"). Do not say \"attached below\".`;\n\nreturn [{ json: {\n  outcome: \"generate\",\n  should_generate: true,\n  // identity / context for the draft row\n  draft_id: draftId,\n  job_url: job.job_url || \"\",\n  normalized_job_url: NORM_JOB_URL,\n  contact_id: contact.contact_id,\n  company: job.company || \"\",\n  role_title: job.role_title || \"\",\n  contact_name: contactName,\n  contact_title: contact.title || \"\",\n  angle_key: angleKey,\n  existing_created_at: existingDraft ? (existingDraft.created_at || \"\") : \"\",\n  is_regenerate: Boolean(existingDraft),\n  // prompts\n  system_prompt: systemPrompt,\n  user_prompt: userPrompt,\n  // log fields (generation started)\n  timestamp: new Date().toISOString(),\n  workflow_name: WORKFLOW_NAME,\n  action_taken: `Draft generation started for ${contactName || contact.contact_id} at ${job.company || NORM_JOB_URL} (angle=${angleKey}${existingDraft ? \", regenerate\" : \"\"})`,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: \"\",\n} }];\n"
+      },
+      "id": "c5000000-0000-4000-8000-000000000007",
+      "name": "Select Contact + Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c5-ifgen-c1",
+              "leftValue": "={{ $json.should_generate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-000000000008",
+      "name": "IF Should Generate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.6
+        }
+      },
+      "id": "c5000000-0000-4000-8000-000000000009",
+      "name": "Generate Draft",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        380,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 5 — Draft Generation: Parse LLM Output + Build Draft Row\n// Parses the strict-JSON draft from the LLM and builds the full Drafts row plus\n// the \"draft generation completed\" log fields. Runs once.\n\nfunction getResponsesText(response) {\n  if (!response) return \"\";\n  if (response.output_text) return response.output_text;\n  if (typeof response.output === \"string\") return response.output;\n  if (typeof response.text === \"string\") return response.text;\n  if (typeof response.content === \"string\") return response.content;\n  if (typeof response.message?.content === \"string\") return response.message.content;\n  if (response.message?.content && typeof response.message.content === \"object\") return response.message.content;\n  if (response.data?.message?.content && typeof response.data.message.content === \"object\") return response.data.message.content;\n  const chunks = response.output || [];\n  for (const item of chunks) {\n    for (const content of item.content || []) {\n      if (content.text) return content.text;\n    }\n  }\n  if (response.choices?.[0]?.message?.content) return response.choices[0].message.content;\n  // LangChain OpenAI node with jsonOutput:true returns the parsed object directly.\n  if (typeof response === \"object\" && response !== null && Object.keys(response).length > 0) {\n    return response;\n  }\n  return \"\";\n}\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  // Drop any leaked test-mode banner from inside the real body.\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true; // bare email line\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nconst ctx = $(\"Select Contact + Build Prompt\").first().json;\n\nconst rawValue = getResponsesText($json);\nconst raw = typeof rawValue === \"string\" ? rawValue.trim() : rawValue;\n\nlet out;\nif (raw && typeof raw === \"object\") {\n  out = raw;\n} else if (!raw) {\n  throw new Error(\"LLM returned an empty draft. Check OpenAI credentials/model.\");\n} else {\n  try {\n    out = JSON.parse(raw);\n  } catch (e) {\n    throw new Error(`LLM did not return valid JSON. Raw: ${String(raw).slice(0, 500)}`);\n  }\n}\n\nconst nowIso = new Date().toISOString();\nconst emailBody = enforceSignature(String(out.email_body || \"\"));\nconst linkedinNote = String(out.linkedin_note || \"\");\nconst wordCount = emailBody.trim() ? emailBody.trim().split(/\\s+/).length : 0;\n\nconst draftRow = {\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  contact_id: ctx.contact_id,\n  company: ctx.company,\n  role_title: ctx.role_title,\n  contact_name: ctx.contact_name,\n  contact_title: ctx.contact_title,\n  email_subject: String(out.email_subject || \"\"),\n  email_body: emailBody,\n  linkedin_note: linkedinNote,\n  // Scoring is left blank in MVP 5 (anti-AI review is MVP 6).\n  too_ai_score: \"\",\n  too_long_score: \"\",\n  generic_score: \"\",\n  specificity_score: \"\",\n  status: \"drafted\",\n  approved_by_user: false,\n  revision_count: 0,\n  user_revision_notes: \"\",\n  created_at: ctx.existing_created_at || nowIso,\n  updated_at: nowIso,\n};\n\nreturn [{ json: {\n  ...draftRow,\n  // passthrough for downstream Jobs update + response\n  project_used: String(out.project_used || \"\"),\n  reasoning_summary: String(out.reasoning_summary || \"\"),\n  style_notes: String(out.style_notes || \"\"),\n  email_word_count: wordCount,\n  linkedin_char_count: linkedinNote.length,\n  jobs_status_update: \"draft_created\",\n  // log fields (completed)\n  timestamp: nowIso,\n  workflow_name: \"MVP 5 - Draft Generation\",\n  action_taken: `Draft ${ctx.is_regenerate ? \"regenerated\" : \"created\"} for ${ctx.contact_name || ctx.contact_id} at ${ctx.company || ctx.normalized_job_url} (angle=${out.project_used || ctx.angle_key}, ${wordCount} words)`,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: \"Review the draft in the Drafts tab. Anti-AI scoring + approval come in MVP 6+. Nothing is sent.\",\n} }];\n"
+      },
+      "id": "c5000000-0000-4000-8000-00000000000a",
+      "name": "Parse + Build Draft Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "draft_id": "={{ $json.draft_id }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "contact_id": "={{ $json.contact_id }}",
+            "company": "={{ $json.company }}",
+            "role_title": "={{ $json.role_title }}",
+            "contact_name": "={{ $json.contact_name }}",
+            "contact_title": "={{ $json.contact_title }}",
+            "email_subject": "={{ $json.email_subject }}",
+            "email_body": "={{ $json.email_body }}",
+            "linkedin_note": "={{ $json.linkedin_note }}",
+            "too_ai_score": "={{ $json.too_ai_score }}",
+            "too_long_score": "={{ $json.too_long_score }}",
+            "generic_score": "={{ $json.generic_score }}",
+            "specificity_score": "={{ $json.specificity_score }}",
+            "status": "={{ $json.status }}",
+            "approved_by_user": "={{ $json.approved_by_user }}",
+            "revision_count": "={{ $json.revision_count }}",
+            "user_revision_notes": "={{ $json.user_revision_notes }}",
+            "created_at": "={{ $json.created_at }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "matchingColumns": [
+            "draft_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-00000000000b",
+      "name": "Upsert Drafts Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        820,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Parse + Build Draft Row').first().json.normalized_job_url }}",
+            "status": "={{ $('Parse + Build Draft Row').first().json.jobs_status_update }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-00000000000c",
+      "name": "Update Jobs Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1040,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Parse + Build Draft Row').first().json.timestamp }}",
+            "workflow_name": "={{ $('Parse + Build Draft Row').first().json.workflow_name }}",
+            "job_url": "={{ $('Parse + Build Draft Row').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Parse + Build Draft Row').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Parse + Build Draft Row').first().json.action_taken }}",
+            "success": "={{ $('Parse + Build Draft Row').first().json.success }}",
+            "error_message": "={{ $('Parse + Build Draft Row').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Parse + Build Draft Row').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-00000000000d",
+      "name": "Append Logs (success)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1260,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, outcome: 'drafted', draft_id: $('Parse + Build Draft Row').first().json.draft_id, status: $('Parse + Build Draft Row').first().json.status, company: $('Parse + Build Draft Row').first().json.company, contact_name: $('Parse + Build Draft Row').first().json.contact_name, project_used: $('Parse + Build Draft Row').first().json.project_used, email_word_count: $('Parse + Build Draft Row').first().json.email_word_count, linkedin_char_count: $('Parse + Build Draft Row').first().json.linkedin_char_count } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c5000000-0000-4000-8000-00000000000e",
+      "name": "Respond (success)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1480,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Select Contact + Build Prompt').first().json.timestamp }}",
+            "workflow_name": "={{ $('Select Contact + Build Prompt').first().json.workflow_name }}",
+            "job_url": "={{ $('Select Contact + Build Prompt').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Select Contact + Build Prompt').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Select Contact + Build Prompt').first().json.action_taken }}",
+            "success": "={{ $('Select Contact + Build Prompt').first().json.success }}",
+            "error_message": "={{ $('Select Contact + Build Prompt').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Select Contact + Build Prompt').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c5000000-0000-4000-8000-00000000000f",
+      "name": "Append Logs (skip)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        380,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, outcome: $('Select Contact + Build Prompt').first().json.outcome, draft_id: $('Select Contact + Build Prompt').first().json.draft_id, action: $('Select Contact + Build Prompt').first().json.action_taken } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c5000000-0000-4000-8000-000000000010",
+      "name": "Respond (skip)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        600,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Draft Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Draft Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Draft Input": {
+      "main": [
+        [
+          {
+            "node": "Reference Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reference Config": {
+      "main": [
+        [
+          {
+            "node": "Lookup Job Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Job Row": {
+      "main": [
+        [
+          {
+            "node": "Lookup Contacts for Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Contacts for Job": {
+      "main": [
+        [
+          {
+            "node": "Lookup Existing Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Existing Drafts": {
+      "main": [
+        [
+          {
+            "node": "Select Contact + Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Contact + Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "IF Should Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Should Generate": {
+      "main": [
+        [
+          {
+            "node": "Generate Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Logs (skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Draft": {
+      "main": [
+        [
+          {
+            "node": "Parse + Build Draft Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Build Draft Row": {
+      "main": [
+        [
+          {
+            "node": "Upsert Drafts Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Drafts Row": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status": {
+      "main": [
+        [
+          {
+            "node": "Append Logs (success)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs (success)": {
+      "main": [
+        [
+          {
+            "node": "Respond (success)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs (skip)": {
+      "main": [
+        [
+          {
+            "node": "Respond (skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

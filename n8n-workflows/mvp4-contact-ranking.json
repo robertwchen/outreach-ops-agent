@@ -1,0 +1,420 @@
+{
+  "id": "mvp4ContactRanking",
+  "name": "MVP 4 - Contact Ranking",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rank_contacts",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-000000000001",
+      "name": "Rank Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 4 — Contact Ranking\n// Parses the trigger body: { normalized_job_url, rerank }. Runs once.\n\nconst input = $json.body ?? $json;\n\nconst normalized_job_url = String(input.normalized_job_url || \"\").trim();\nif (!normalized_job_url) {\n  throw new Error(\"normalized_job_url is required to rank contacts.\");\n}\n\nconst rerank = input.rerank === true || String(input.rerank).trim().toLowerCase() === \"true\";\n\nreturn [\n  {\n    json: {\n      normalized_job_url,\n      rerank,\n    },\n  },\n];\n"
+      },
+      "id": "c4000000-0000-4000-8000-000000000002",
+      "name": "Extract Rank Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnFirstMatch"
+        }
+      },
+      "id": "c4000000-0000-4000-8000-000000000003",
+      "name": "Lookup Job Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -720,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $('Extract Rank Input').first().json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnAllMatches"
+        }
+      },
+      "id": "c4000000-0000-4000-8000-000000000004",
+      "name": "Lookup Contacts for Job",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -480,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 4 — Contact Ranking\n// Ranks the Contacts for one job using role_type (Jobs) + title/contact_type\n// (Contacts). Assigns priority_score + why_this_person, selects top picks, and\n// decides which rows to write back. Honors rerank flag and preserves manual\n// edits. Runs once. Produces ONE summary item carrying a `to_update` array.\n\nconst inputNode = $(\"Extract Rank Input\").first().json;\nconst NORM_JOB_URL = inputNode.normalized_job_url;\nconst rerank = inputNode.rerank === true;\n\nconst jobRows = $(\"Lookup Job Row\").all().map((i) => i.json).filter((r) => r && r.normalized_job_url);\nconst contactRows = $(\"Lookup Contacts for Job\").all().map((i) => i.json).filter((r) => r && r.contact_id);\n\nfunction lc(v) {\n  return String(v || \"\").trim().toLowerCase();\n}\nfunction isTrue(v) {\n  return v === true || lc(v) === \"true\";\n}\n\nconst WORKFLOW_NAME = \"MVP 4 - Contact Ranking\";\n\nconst jobRow = jobRows.find((r) => lc(r.normalized_job_url) === lc(NORM_JOB_URL)) || jobRows[0] || {};\nconst roleType = lc(jobRow.role_type) || \"unknown\";\nconst priority = lc(jobRow.priority) || \"normal\";\nconst jobUrl = jobRow.job_url || \"\";\nconst company = jobRow.company || \"\";\nconst isStartupHint = /startup|seed|series a|founder/.test(lc(jobRow.company_stage) + \" \" + lc(jobRow.notes));\nconst currentJobStatus = lc(jobRow.status);\nconst rankableJobStatuses = new Set([\"\", \"contacts_received\", \"contacts_ranked\"]);\n\n// --- Ranking buckets: ordered tiers, first match wins. Scores 100/90/80/70/60. ---\n// Each tier: [regex over \"contact_type title\", score, why-reason].\nconst STARTUP = [\n  [/founder|co-?founder/, 100, \"Founder/cofounder at a small company — closest to the hiring decision.\"],\n  [/head of eng/, 90, \"Head of engineering — owns the team and the req.\"],\n  [/founding eng/, 80, \"Founding engineer — early and influential, can refer you in.\"],\n  [/recruit/, 70, \"Recruiter — usable, but less targeted than a founder or eng lead.\"],\n];\nconst BIG_COMPANY = [\n  [/local recruiter/, 100, \"Local recruiter — closest to this specific req.\"],\n  [/early talent|new ?grad/, 90, \"Early talent recruiter — strong fit for new grad/intern outreach.\"],\n  [/university|campus/, 80, \"University recruiter — owns campus/new grad pipelines.\"],\n  [/engineering recruiter|technical recruiter/, 70, \"Engineering recruiter — handles technical reqs directly.\"],\n  [/hiring manager|engineering manager/, 60, \"Hiring/engineering manager — relevant but harder to reach cold at scale.\"],\n];\nconst FDE = [\n  [/field engineering lead|forward deployed|fde lead/, 100, \"Field engineering lead — owns the FDE function you'd join.\"],\n  [/solutions engineering lead|solutions lead/, 90, \"Solutions engineering lead — close to the customer-facing eng team.\"],\n  [/recruit/, 80, \"Recruiter — usable entry point for an FDE/solutions role.\"],\n  [/practice manager/, 70, \"Practice manager — relevant but more delivery-ops focused.\"],\n];\nconst PRODUCT = [\n  [/founder|co-?founder/, 100, \"Founder — owns product direction and hiring at a product-led company.\"],\n  [/product engineering lead/, 90, \"Product engineering lead — directly owns the team you'd join.\"],\n  [/head of product/, 80, \"Head of product — close to product engineering needs.\"],\n  [/engineering manager/, 70, \"Engineering manager — close to day-to-day team needs.\"],\n  [/recruit/, 60, \"Recruiter — usable, but less targeted than product/eng leadership.\"],\n];\nconst EMBEDDED = [\n  [/hardware engineering manager|embedded software manager|firmware manager/, 100, \"Hardware/embedded engineering manager — owns the technical team.\"],\n  [/robotics lead/, 90, \"Robotics lead — directly relevant to a robotics role.\"],\n  [/founder|co-?founder/, 80, \"Founder at a hardware startup — close to hiring decisions.\"],\n  [/recruit/, 70, \"Recruiter — usable for a hardware/embedded role.\"],\n];\nconst ML = [\n  [/founder|co-?founder/, 100, \"Founder/cofounder at an ML startup — closest to the hiring decision.\"],\n  [/head of eng/, 90, \"Head of engineering — owns the broader eng org.\"],\n  [/ml engineering manager|machine learning manager/, 80, \"ML engineering manager — owns the ML team directly.\"],\n  [/ai\\/?ml lead|ai lead|ml lead|head of ml|head of ai/, 70, \"AI/ML lead — close to the technical work.\"],\n  [/recruit/, 60, \"Recruiter — usable, but less targeted than ML leadership.\"],\n];\nconst DEFENSE = [\n  [/founder|co-?founder/, 100, \"Founder/cofounder at a defense startup — closest to hiring.\"],\n  [/hardware engineering manager|rf engineering manager|rf manager/, 90, \"Hardware/RF engineering manager — owns the technical team.\"],\n  [/embedded|systems engineering manager/, 80, \"Embedded/systems engineering manager — directly relevant.\"],\n  [/technical recruiter/, 70, \"Technical recruiter — handles cleared/technical reqs.\"],\n  [/recruit/, 60, \"General recruiter — usable entry point.\"],\n];\nconst UNKNOWN = [\n  [/founder|co-?founder/, 100, \"Founder/cofounder — closest to hiring at a small company.\"],\n  [/engineering manager/, 90, \"Engineering manager — close to the team's needs.\"],\n  [/technical recruiter/, 80, \"Technical recruiter — handles technical reqs.\"],\n  [/engineering recruiter/, 70, \"Engineering recruiter — relevant to eng hiring.\"],\n  [/recruit/, 60, \"Recruiter — usable, but the least targeted option.\"],\n];\n\n// Jobs role_type enum -> ranking bucket. Consistent with MVP 2 target_contact_rules.\nconst BUCKETS = {\n  startup_product_engineering: STARTUP,\n  healthcare_access: STARTUP,\n  software_engineering: BIG_COMPANY,\n  finance_fintech: BIG_COMPANY,\n  consulting: FDE,\n  fde_solutions: FDE,\n  embedded_hardware: EMBEDDED,\n  robotics: EMBEDDED,\n  machine_learning: ML,\n  defense_rf: DEFENSE,\n  unknown: UNKNOWN,\n};\n// PRODUCT bucket is referenced for clarity; startup_product_engineering maps to\n// STARTUP to stay consistent with the contacts Clay was told to find in MVP 2.\n\nconst bucket = BUCKETS[roleType] || UNKNOWN;\n\nfunction scoreContact(c) {\n  const hay = lc(c.contact_type) + \" \" + lc(c.title);\n  for (const [re, score, reason] of bucket) {\n    if (re.test(hay)) {\n      // \"founder if startup\" style tiers still score; reason notes the startup angle.\n      return { score, reason };\n    }\n  }\n  return { score: 60, reason: \"Relevant contact at the company, but not an obvious decision-maker — weak but usable.\" };\n}\n\nfunction existingScoreIsValid(v) {\n  if (v === null || v === undefined || String(v).trim() === \"\") return false;\n  const n = Number(v);\n  return Number.isFinite(n) && n > 0;\n}\n\n// --- Eligibility ---\nconst sameJob = contactRows.filter((c) => lc(c.normalized_job_url) === lc(NORM_JOB_URL));\nconst eligible = sameJob.filter(\n  (c) => !isTrue(c.do_not_contact) && (c.full_name || c.linkedin_url)\n);\n\n// --- Score + reason ---\nconst ranked = eligible.map((c) => {\n  const { score, reason } = scoreContact(c);\n  return { ...c, _score: score, _reason: reason };\n});\n\n// Sort by score desc, stable on full_name for determinism.\nranked.sort((a, b) => b._score - a._score || lc(a.full_name).localeCompare(lc(b.full_name)));\n\n// Top picks: high=3, low=1, else 2.\nconst topN = priority === \"high\" ? 3 : priority === \"low\" ? 1 : 2;\nranked.forEach((c, idx) => {\n  c._is_top = idx < topN;\n});\n\n// --- Decide which rows to actually write (rerank rules) ---\nconst toUpdate = ranked\n  .filter((c) => rerank || !existingScoreIsValid(c.priority_score))\n  .map((c) => ({\n    contact_id: c.contact_id,\n    normalized_job_url: NORM_JOB_URL,\n    priority_score: c._score,\n    why_this_person: c._reason,\n    clay_status: \"ranked\",\n    notes: c._is_top ? \"top_pick\" : \"ranked\",\n  }));\n\n// --- Outcome / status / log ---\nconst eligibleCount = eligible.length;\nconst updatedCount = toUpdate.length;\nconst preservedCount = eligibleCount - updatedCount;\n\nlet outcome;\nlet jobsStatusUpdate = \"\";\nlet actionTaken;\nlet success = true;\nlet errorMessage = \"\";\nlet nextAction = \"\";\n\nif (sameJob.length === 0) {\n  outcome = \"no_contacts\";\n  actionTaken = `Ranking found no Contacts rows for ${NORM_JOB_URL}`;\n  nextAction = \"Confirm MVP 3 stored contacts for this job before ranking.\";\n} else if (eligibleCount === 0) {\n  outcome = \"no_contacts\";\n  actionTaken = `Ranking found ${sameJob.length} contacts but none eligible (all do_not_contact=TRUE or missing name/linkedin) for ${NORM_JOB_URL}`;\n  nextAction = \"Review Contacts — all rows are excluded by do_not_contact or missing identity.\";\n} else {\n  outcome = \"ranked\";\n  jobsStatusUpdate = rankableJobStatuses.has(currentJobStatus) ? \"contacts_ranked\" : \"\";\n  actionTaken =\n    `Ranking completed for ${company || NORM_JOB_URL}: ${eligibleCount} eligible, ${updatedCount} updated, ${preservedCount} preserved` +\n    (rerank ? \" (rerank=true)\" : \" (rerank=false — existing scores kept)\");\n  nextAction = \"Review priority_score + why_this_person in Contacts. Top picks tagged notes=top_pick. Drafting comes in MVP 5.\";\n}\n\nconst topPicks = ranked.filter((c) => c._is_top).map((c) => ({\n  full_name: c.full_name,\n  title: c.title,\n  score: c._score,\n}));\n\nreturn [\n  {\n    json: {\n      // routing / summary\n      outcome,\n      to_update: toUpdate,\n      jobs_status_update: jobsStatusUpdate,\n      eligible_count: eligibleCount,\n      updated_count: updatedCount,\n      preserved_count: preservedCount,\n      top_n: topN,\n      top_picks: topPicks,\n      role_type: roleType,\n      priority,\n      rerank,\n      // log fields\n      timestamp: new Date().toISOString(),\n      workflow_name: WORKFLOW_NAME,\n      job_url: jobUrl,\n      normalized_job_url: NORM_JOB_URL,\n      action_taken: actionTaken,\n      success,\n      error_message: errorMessage,\n      next_required_manual_action: nextAction,\n    },\n  },\n];\n"
+      },
+      "id": "c4000000-0000-4000-8000-000000000005",
+      "name": "Rank Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "to_update",
+        "include": "noOtherFields",
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-000000000006",
+      "name": "Split Out Contacts",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "contact_id": "={{ $json.contact_id }}",
+            "priority_score": "={{ $json.priority_score }}",
+            "why_this_person": "={{ $json.why_this_person }}",
+            "clay_status": "={{ $json.clay_status }}",
+            "notes": "={{ $json.notes }}"
+          },
+          "matchingColumns": [
+            "contact_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-000000000007",
+      "name": "Update Contacts Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        240,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c4-ifjobs-c1",
+              "leftValue": "={{ $('Rank Contacts').first().json.jobs_status_update }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-000000000008",
+      "name": "IF Update Jobs",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        240,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Rank Contacts').first().json.normalized_job_url }}",
+            "status": "={{ $('Rank Contacts').first().json.jobs_status_update }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-000000000009",
+      "name": "Update Jobs Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        480,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Rank Contacts').first().json.timestamp }}",
+            "workflow_name": "={{ $('Rank Contacts').first().json.workflow_name }}",
+            "job_url": "={{ $('Rank Contacts').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Rank Contacts').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Rank Contacts').first().json.action_taken }}",
+            "success": "={{ $('Rank Contacts').first().json.success }}",
+            "error_message": "={{ $('Rank Contacts').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Rank Contacts').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c4000000-0000-4000-8000-00000000000a",
+      "name": "Append Logs Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        720,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, outcome: $('Rank Contacts').first().json.outcome, normalized_job_url: $('Rank Contacts').first().json.normalized_job_url, role_type: $('Rank Contacts').first().json.role_type, priority: $('Rank Contacts').first().json.priority, rerank: $('Rank Contacts').first().json.rerank, eligible_count: $('Rank Contacts').first().json.eligible_count, updated_count: $('Rank Contacts').first().json.updated_count, preserved_count: $('Rank Contacts').first().json.preserved_count, top_picks: $('Rank Contacts').first().json.top_picks, jobs_status: $('Rank Contacts').first().json.jobs_status_update } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c4000000-0000-4000-8000-00000000000b",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        960,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Rank Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Rank Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Rank Input": {
+      "main": [
+        [
+          {
+            "node": "Lookup Job Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Job Row": {
+      "main": [
+        [
+          {
+            "node": "Lookup Contacts for Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Contacts for Job": {
+      "main": [
+        [
+          {
+            "node": "Rank Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank Contacts": {
+      "main": [
+        [
+          {
+            "node": "Split Out Contacts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF Update Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out Contacts": {
+      "main": [
+        [
+          {
+            "node": "Update Contacts Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Update Jobs": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Logs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status": {
+      "main": [
+        [
+          {
+            "node": "Append Logs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs Row": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

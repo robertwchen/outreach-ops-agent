@@ -1,0 +1,1175 @@
+{
+  "id": "mvp2bLeadResearchWorker",
+  "name": "MVP2B Lead Research Worker",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "process_lead_research",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "mvp2bLeadResearchWorker",
+      "name": "Lead Research Worker Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        420
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000001",
+      "name": "Read Jobs Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -240,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map((i) => i.json).filter((r) => r && (r.normalized_job_url || r.job_url));\nconst lc = (v) => String(v ?? \"\").trim().toLowerCase();\nconst norm = (v) => String(v ?? \"\").trim();\nconst now = Date.now();\nconst staleAfterMs = 15 * 60 * 1000;\nlet requested = \"\";\nlet force = false;\ntry {\n  const hook = $(\"Lead Research Worker Webhook\").first().json || {};\n  const body = hook.body || hook || {};\n  requested = norm(body.normalized_job_url || body.job_url || \"\");\n  force = body.force === true || lc(body.force) === \"true\";\n} catch (e) {}\n\nfunction isQueued(row) {\n  const status = lc(row.status);\n  return status === \"lead_research_queued\" || (force && (status === \"failed\" || status === \"waiting_for_clay\" || status === \"no_selected_people\"));\n}\nfunction sortKey(row) {\n  return Date.parse(row.date_added || row.created_at || row.updated_at || \"\") || 0;\n}\nfunction startedAt(row) {\n  return Date.parse(row.lead_research_started_at || \"\") || 0;\n}\n\nconst queued = rows.filter(isQueued).sort((a, b) => sortKey(a) - sortKey(b));\nconst running = rows.filter((r) => lc(r.status) === \"lead_research_running\");\nconst activeRunning = running.filter((r) => startedAt(r) && now - startedAt(r) < staleAfterMs);\nconst staleRunning = running\n  .filter((r) => !startedAt(r) || now - startedAt(r) >= staleAfterMs)\n  .sort((a, b) => startedAt(a) - startedAt(b));\n\nif (activeRunning.length) {\n  const active = activeRunning.sort((a, b) => startedAt(a) - startedAt(b))[0];\n  return [{ json: {\n    has_job: false,\n    action: \"busy\",\n    ok: true,\n    outcome: \"worker_busy\",\n    requested,\n    queued_count: queued.length,\n    normalized_job_url: active.normalized_job_url || \"\",\n    status: \"lead_research_running\",\n    lead_research_started_at: active.lead_research_started_at || \"\",\n  } }];\n}\n\nif (staleRunning.length) {\n  const stale = staleRunning[0];\n  const previousStart = norm(stale.lead_research_started_at);\n  return [{ json: {\n    ...stale,\n    has_job: false,\n    action: \"recover_stale\",\n    ok: false,\n    outcome: \"stale_running_reset\",\n    requested,\n    queued_count: queued.length,\n    status: \"lead_research_queued\",\n    lead_research_started_at: \"\",\n    last_error: previousStart\n      ? \"Recovered stale lead_research_running claim older than 15 minutes (started \" + previousStart + \").\"\n      : \"Recovered legacy lead_research_running claim with no start timestamp.\",\n  } }];\n}\n\nlet job = null;\nif (requested) {\n  const reqLc = lc(requested);\n  job = rows.find((r) => (lc(r.normalized_job_url) === reqLc || lc(r.job_url) === reqLc) && isQueued(r)) || null;\n} else {\n  job = queued[0] || null;\n}\n\nif (!job) {\n  return [{ json: { has_job: false, action: \"none\", ok: true, outcome: \"no_queued_jobs\", requested, queued_count: queued.length } }];\n}\n\nreturn [{ json: {\n  ...job,\n  has_job: true,\n  action: \"process\",\n  requested,\n  queued_count: queued.length,\n  lead_research_started_at: new Date(now).toISOString(),\n  last_error: \"\",\n} }];"
+      },
+      "id": "w2b00000-0000-4000-8000-000000000002",
+      "name": "Select Queued Lead Research Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "has-job",
+              "leftValue": "={{ $json.has_job }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000004",
+      "name": "IF Queued Job",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        240,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "status": "lead_research_running",
+            "lead_research_started_at": "={{ $json.lead_research_started_at }}",
+            "last_error": ""
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000003",
+      "name": "Set Job Status Running",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        480,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "is-stale",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "recover_stale",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-00000000000b",
+      "name": "IF Stale Running Job",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "status": "lead_research_queued",
+            "lead_research_started_at": "",
+            "last_error": "={{ $json.last_error }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-00000000000c",
+      "name": "Reset Stale Running Job",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        720,
+        620
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "const selected = $(\"Select Queued Lead Research Job\").first().json;\nreturn [{ json: {\n  timestamp: new Date().toISOString(),\n  workflow_name: \"MVP2B Lead Research Worker\",\n  job_url: selected.job_url || \"\",\n  normalized_job_url: selected.normalized_job_url || \"\",\n  action_taken: \"reset_stale_lead_research_running\",\n  success: false,\n  error_message: selected.last_error || \"Recovered stale lead research worker claim.\",\n  next_required_manual_action: \"The scheduler will retry this one queued job on the next 15-minute tick.\"\n} }];"
+      },
+      "id": "w2b00000-0000-4000-8000-00000000000d",
+      "name": "Build Worker Safety Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-00000000000e",
+      "name": "Append Worker Safety Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1200,
+        620
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "const selected = $(\"Select Queued Lead Research Job\").first().json;\nconst { has_job, action, requested, queued_count, outcome, ok, ...job } = selected;\nreturn [{ json: { ...job, status: \"lead_research_running\" } }];"
+      },
+      "id": "w2b00000-0000-4000-8000-000000000005",
+      "name": "Parse Extraction + Build Jobs Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2A — Contact Strategy / Recruiter Research Planner: Build Prompt\n// Runs AFTER MVP 1 extraction (Upsert Jobs Row), BEFORE Clay handoff.\n// Turns the extracted job into a strict-JSON prompt that plans WHO to contact and\n// HOW to search, with credit guardrails, so Clay enriches narrowly instead of bluntly.\n// Clay is the execution tool, not the brain.\n\nconst job = $(\"Parse Extraction + Build Jobs Row\").first().json;\n\nconst company = job.company || \"\";\nconst companyDomain = job.company_domain || \"\";\nconst roleTitle = job.role_title || \"\";\nconst roleType = job.role_type || \"unknown\";\nconst location = job.location || \"\";\nconst timezone = job.timezone || \"\";\nconst priority = (job.priority || \"normal\").toLowerCase();\nconst keywords = job.keywords || \"\";\nconst requirements = job.requirements || \"\";\nconst outreachAngle = job.outreach_angle || \"\";\n\n// Priority -> hard cap on how many people Clay may look up (credit guardrail).\nconst maxCap = priority === \"high\" ? 3 : priority === \"low\" ? 1 : 2;\n\n// Seniority hint from the title/requirements so the planner weights early-careers vs senior recruiting.\nconst hay = (roleTitle + \" \" + requirements).toLowerCase();\nlet seniorityHint = \"mid\";\nif (/\\b(intern|internship)\\b/.test(hay)) seniorityHint = \"intern\";\nelse if (/(entry[ -]?level|new[ -]?grad|recent graduate|university|campus|junior|associate|early career)/.test(hay)) seniorityHint = \"entry/new-grad\";\nelse if (/(staff|principal|senior|sr\\.|lead|head of|director|manager)/.test(hay)) seniorityHint = \"senior\";\n\nconst systemPrompt = `You are a contact-research strategist for Demo User's job-search outreach. After a job is extracted, you decide WHO to contact and HOW to search for them, BEFORE any paid enrichment (Clay) runs. You are the brain; Clay is only the enrichment/execution tool. Output STRICT JSON only — no markdown, no commentary.\n\nGoal: a precise, low-credit contact search strategy for ONE job. Prefer the RIGHT few people over many. No blunt or generic searches. The output will be sent to Clay, so every recommendation must be usable as concrete current-company/current-title search filters.\n\nCONTACT-TYPE PRIORITIES BY COMPANY TYPE:\n- Large / enterprise company: prefer, in order, a role-specific technical recruiter, early-careers / university / new-grad recruiter, a regional/local recruiter tied to the office, talent acquisition for the relevant org, and only then the hiring manager. For federal / defense / national-security work, prefer recruiters who handle cleared / federal / defense / national-security hiring.\n- Startup / YC / early-stage: prefer founder, cofounder, founding engineer, head of engineering, or product/engineering lead. Recruiters are lower priority unless the startup clearly has recruiting staff.\n- FDE / consulting / solutions: prefer field-engineering recruiter, solutions-engineering lead, practice or practice-area lead, local recruiter, or technical recruiter.\n- University / new-grad role: prefer early-talent, university recruiting, campus recruiter, emerging-talent, or new-grad recruiter.\n- Defense / cleared / national-security: prefer technical recruiter, talent acquisition, federal recruiter, cleared recruiting, campus/early-talent recruiter if early-career, or a local office recruiter. Do not default to hardware/RF managers unless the role is actually hardware/RF/embedded.\n- Consulting / implementation / customer engineering: prefer solutions engineering recruiter, FDE recruiter, field engineering lead, solutions lead, practice lead, or local technical recruiter.\n- Small company without a recruiting team: prefer founder/cofounder/head of engineering/founding engineer over a generic recruiter.\n\nLOCATION: for location-specific roles, prefer recruiters/people tied to that region or office (use the city/state/metro). Example: an entry-level software role in Example City should target technical / talent-acquisition, early-careers, and federal/defense recruiting tied to the the local metro area area, NOT a random global recruiter.\n\nSENIORITY: infer seniority from the title/requirements and let it guide recruiter type (entry-level -> early-careers / university recruiting matters more; senior -> role-specific technical recruiter or hiring manager).\n\nFRESHNESS: prefer people with CURRENT title/company evidence. Bias search criteria toward the current role at THIS company. Avoid stale contacts.\n\nCREDIT DISCIPLINE (most important):\n- No broad or unlimited searches. Narrow criteria only.\n- Respect the max_contacts cap you are given.\n- allow_email_enrichment should be true for the selected capped contacts because this is now the real outreach path. The safety control is max_contacts, not fake/no-op enrichment.\n- credit_risk: \"low\" if max_contacts <= 1; \"medium\" for 2 contacts with email enrichment; \"high\" for 3 contacts with email enrichment.\n\nEXPLAIN: reasoning_summary must briefly say WHY each contact type in best_contact_types fits this company / role / location / seniority.\n\nclay_find_people_criteria: concrete, narrow filters Clay can use to FIND people. Each item an object like {\"current_company\":\"Acme\",\"title_keywords\":[\"technical recruiter\",\"early careers\"],\"location\":\"City, State / metro\",\"current_role_required\":true}. Keep it tight.\nsearch_queries: a few narrow, specific human search strings (LinkedIn-style).\n\nQUALITY BAR:\n- best_contact_types must never be empty.\n- clay_find_people_criteria must include at least one item with current_company and title_keywords.\n- Each title_keywords list should be Clay-friendly: 2-6 realistic title phrases, not prose.\n- Prefer current company and current title filters over keyword-only web searching.\n- If company size is unclear, infer from the job page and choose a conservative hybrid: recruiter first for bigger orgs, founder/eng lead first for small orgs.\n\nReturn EXACTLY this JSON shape and no extra keys:\n{\n  \"company_size_guess\": \"\",\n  \"company_type\": \"\",\n  \"role_category\": \"\",\n  \"location_strategy\": \"\",\n  \"best_contact_types\": [],\n  \"search_queries\": [],\n  \"clay_find_people_criteria\": [],\n  \"max_contacts\": 2,\n  \"allow_email_enrichment\": true,\n  \"credit_risk\": \"low\",\n  \"recommended_credit_use\": \"\",\n  \"reasoning_summary\": \"\"\n}`;\n\nconst userPrompt = `Plan the contact search strategy for this job.\n\nCOMPANY: ${company}\nCOMPANY_DOMAIN: ${companyDomain}\nROLE_TITLE: ${roleTitle}\nROLE_TYPE (internal tag): ${roleType}\nLOCATION: ${location}\nTIMEZONE: ${timezone}\nPRIORITY: ${priority}\nSENIORITY HINT (from title/requirements): ${seniorityHint}\nKEYWORDS: ${keywords}\nREQUIREMENTS: ${requirements}\nWHY THIS ROLE (intake angle): ${outreachAngle}\n\nGUARDRAILS YOU MUST RESPECT:\n- max_contacts cap for this priority (${priority}): ${maxCap}  (low=1, normal=2, high=3)\n- allow_email_enrichment should be true, but only for the capped selected contacts.\n- best_contact_types and clay_find_people_criteria must not be empty.\n- Keep clay_find_people_criteria narrow and biased to the CURRENT role at ${company}, tied to the role family, seniority, and ${location || \"the role's location\"}.\n- Use company_domain only as evidence. Do not search for people at parent companies unless the job page clearly says the parent company owns hiring.`;\n\nreturn [{\n  json: {\n    ...job,\n    strategy_priority: priority,\n    strategy_max_cap: maxCap,\n    seniority_hint: seniorityHint,\n    system_prompt: systemPrompt,\n    user_prompt: userPrompt,\n  },\n}];\n"
+      },
+      "id": "w2a00000-0000-4000-8000-000000000001",
+      "name": "Build Contact Strategy Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "w2a00000-0000-4000-8000-000000000002",
+      "name": "Contact Strategy Planner",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        1040,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2A — Contact Strategy Planner: Parse + Enforce Guardrails\n// Parses the planner's strict JSON, then ENFORCES credit guardrails deterministically\n// so the LLM can never blow the budget. Emits the contact_strategy object + a Logs row\n// (so the user can see WHY Clay is searching for those people). Runs once.\n\nfunction getLlmJson(response) {\n  if (response == null) return null;\n  if (typeof response === \"string\") { try { return JSON.parse(response.trim()); } catch (e) { return null; } }\n  if (typeof response === \"object\") {\n    const looksLikeStrategy = (obj) =>\n      obj && typeof obj === \"object\" && !Array.isArray(obj) &&\n      [\"best_contact_types\", \"clay_find_people_criteria\", \"search_queries\", \"company_type\", \"max_contacts\"]\n        .some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n\n    if (looksLikeStrategy(response)) return response;\n\n    for (const k of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[k] === \"string\") { try { return JSON.parse(response[k]); } catch (e) {} }\n      if (looksLikeStrategy(response[k])) return response[k];\n    }\n    if (response.message && typeof response.message.content === \"string\") { try { return JSON.parse(response.message.content); } catch (e) {} }\n    if (response.message && looksLikeStrategy(response.message.content)) return response.message.content;\n    if (response.data && typeof response.data.message?.content === \"string\") { try { return JSON.parse(response.data.message.content); } catch (e) {} }\n    if (response.data && looksLikeStrategy(response.data.message?.content)) return response.data.message.content;\n    if (response.data && looksLikeStrategy(response.data)) return response.data;\n    if (response.choices && response.choices[0] && response.choices[0].message && typeof response.choices[0].message.content === \"string\") {\n      try { return JSON.parse(response.choices[0].message.content); } catch (e) {}\n    }\n    if (response.choices && response.choices[0] && looksLikeStrategy(response.choices[0].message?.content)) {\n      return response.choices[0].message.content;\n    }\n  }\n  return null;\n}\n\nconst ctx = $(\"Build Contact Strategy Prompt\").first().json;\nconst job = $(\"Parse Extraction + Build Jobs Row\").first().json;\nconst priority = (job.priority || \"normal\").toLowerCase();\nconst cap = ctx.strategy_max_cap != null ? Number(ctx.strategy_max_cap) : (priority === \"high\" ? 3 : priority === \"low\" ? 1 : 2);\n\nconst raw = getLlmJson($json) || {};\n\nconst str = (v) => (v == null ? \"\" : String(v)).trim();\nconst arr = (v) => (Array.isArray(v) ? v.filter((x) => x != null && String(x).trim() !== \"\") : []);\n\n// --- ENFORCE GUARDRAILS (deterministic; LLM output is advisory) ---\nlet maxContacts = Number(raw.max_contacts);\nif (!Number.isFinite(maxContacts)) maxContacts = cap;\nmaxContacts = Math.max(1, Math.min(Math.round(maxContacts), cap)); // never exceed the priority cap, always ask Clay for at least one real contact\n\n// Real outreach needs real email enrichment. The hard safety guardrail is the\n// capped number of contacts, not a fake/no-op Clay run.\nconst allowEmailEnrichment = true;\n\n// Recompute credit_risk from the enforced numbers.\nlet creditRisk = maxContacts <= 1 ? \"low\" : maxContacts === 2 ? \"medium\" : \"high\";\n\nfunction fallbackContactPlan() {\n  const company = str(job.company);\n  const location = str(job.location);\n  const roleType = str(job.role_type || \"unknown\").toLowerCase();\n  const hay = [\n    job.role_title,\n    job.role_type,\n    job.keywords,\n    job.requirements,\n    job.outreach_angle,\n    job.company,\n    job.company_domain,\n  ].map(str).join(\" \").toLowerCase();\n\n  const isStartup = /(startup|founder|cofounder|co-founder|yc|y combinator|seed|series a|early[- ]stage)/.test(hay);\n  const isFde = /(forward deployed|fde|solutions engineer|solution engineer|implementation|consulting|customer engineer|field engineer)/.test(hay) ||\n    roleType === \"fde_solutions\" || roleType === \"consulting\";\n  const isDefense = /(defense|dod|national security|security clearance|clearance|cleared|rf|radar|aerospace|federal)/.test(hay) ||\n    roleType === \"defense_rf\";\n  const isEarly = /(intern|new grad|new-grad|entry level|entry-level|junior|campus|university|early career|associate)/.test(hay) ||\n    ctx.seniority_hint === \"intern\" || ctx.seniority_hint === \"entry/new-grad\";\n\n  let types;\n  let keywords;\n  let companyType;\n  let reason;\n\n  if (isStartup) {\n    companyType = \"startup_or_small_company\";\n    types = [\"founder or cofounder\", \"head of engineering\", \"founding engineer\"];\n    keywords = [\"founder\", \"cofounder\", \"co-founder\", \"head of engineering\", \"founding engineer\"];\n    reason = \"Company appears startup/small, so founder or engineering leadership is more likely to be close to hiring than a generic recruiter.\";\n  } else if (isFde) {\n    companyType = \"fde_consulting_solutions\";\n    types = [\"solutions engineering recruiter\", \"field engineering recruiter\", \"solutions engineering lead\"];\n    keywords = [\"solutions recruiter\", \"field engineering recruiter\", \"technical recruiter\", \"solutions engineering lead\", \"field engineering lead\"];\n    reason = \"Role appears customer-facing/FDE/consulting, so solutions or field-engineering recruiting and leadership are the highest-signal contacts.\";\n  } else if (isDefense) {\n    companyType = \"defense_or_cleared\";\n    types = isEarly\n      ? [\"early talent or campus recruiter for cleared/defense roles\", \"technical recruiter for defense hiring\", \"local talent acquisition recruiter\"]\n      : [\"technical recruiter for defense hiring\", \"talent acquisition recruiter\", \"federal or cleared recruiting contact\"];\n    keywords = isEarly\n      ? [\"early talent recruiter\", \"campus recruiter\", \"university recruiter\", \"technical recruiter\", \"talent acquisition\"]\n      : [\"technical recruiter\", \"talent acquisition\", \"federal recruiter\", \"cleared recruiter\", \"defense recruiter\"];\n    reason = \"Role/company has defense or cleared-work signals, so current recruiters tied to technical, federal, cleared, or local hiring are the best first contacts.\";\n  } else {\n    companyType = \"company_recruiting\";\n    types = isEarly\n      ? [\"early talent recruiter\", \"university recruiter\", \"local technical recruiter\"]\n      : [\"technical recruiter\", \"engineering recruiter\", \"local or regional recruiter\"];\n    keywords = isEarly\n      ? [\"early talent recruiter\", \"university recruiter\", \"campus recruiter\", \"technical recruiter\", \"talent acquisition\"]\n      : [\"technical recruiter\", \"engineering recruiter\", \"recruiter\", \"talent acquisition\"];\n    reason = \"No strong startup/FDE/defense signal dominated, so current technical recruiting contacts at the hiring company are the safest default.\";\n  }\n\n  return {\n    company_type: companyType,\n    best_contact_types: types,\n    search_queries: [\n      [company, keywords[0], location].filter(Boolean).join(\" \"),\n      [company, keywords[1] || keywords[0], \"LinkedIn\"].filter(Boolean).join(\" \"),\n    ].filter(Boolean),\n    clay_find_people_criteria: [{\n      current_company: company,\n      title_keywords: keywords,\n      location: location || \"\",\n      current_role_required: true,\n    }],\n    reasoning_summary: reason,\n  };\n}\n\nconst fallback = fallbackContactPlan();\n\nconst contactStrategy = {\n  company_size_guess: str(raw.company_size_guess),\n  company_type: str(raw.company_type) || fallback.company_type,\n  role_category: str(raw.role_category),\n  location_strategy: str(raw.location_strategy),\n  best_contact_types: arr(raw.best_contact_types).length ? arr(raw.best_contact_types) : fallback.best_contact_types,\n  search_queries: arr(raw.search_queries).length ? arr(raw.search_queries) : fallback.search_queries,\n  clay_find_people_criteria: arr(raw.clay_find_people_criteria).length ? arr(raw.clay_find_people_criteria) : fallback.clay_find_people_criteria,\n  max_contacts: maxContacts,\n  allow_email_enrichment: allowEmailEnrichment,\n  credit_risk: creditRisk,\n  recommended_credit_use: str(raw.recommended_credit_use),\n  reasoning_summary: str(raw.reasoning_summary) || fallback.reasoning_summary,\n  // provenance\n  priority,\n  max_cap_applied: cap,\n  llm_max_contacts: Number.isFinite(Number(raw.max_contacts)) ? Number(raw.max_contacts) : null,\n  seniority_hint: ctx.seniority_hint || \"\",\n};\n\nconst nowIso = new Date().toISOString();\nconst types = contactStrategy.best_contact_types.slice(0, 5).join(\", \") || \"(none)\";\nconst actionTaken =\n  `Contact strategy planned for ${job.company || \"?\"} / ${job.role_title || \"?\"}: ` +\n  `type=${contactStrategy.company_type || \"?\"}, size=${contactStrategy.company_size_guess || \"?\"}, ` +\n  `contacts=[${types}], max_contacts=${maxContacts} (cap ${cap}), email_enrichment=true, credit_risk=${creditRisk}. ` +\n  `Why: ${contactStrategy.reasoning_summary || \"(no reasoning)\"}`;\n\nreturn [{\n  json: {\n    ...job,\n    contact_strategy: contactStrategy,\n    // Logs row fields (autoMapInputData -> Logs tab)\n    timestamp: nowIso,\n    workflow_name: \"MVP 2A - Contact Strategy Planner\",\n    job_url: job.job_url,\n    normalized_job_url: job.normalized_job_url,\n    action_taken: actionTaken,\n    success: true,\n    error_message: \"\",\n    next_required_manual_action:\n      \"Review the strategy in Logs before Clay enrichment. Clay will FIND up to \" + maxContacts +\n      \" people with the narrow criteria and enrich emails only for those capped contacts.\",\n  },\n}];\n"
+      },
+      "id": "w2a00000-0000-4000-8000-000000000003",
+      "name": "Parse Contact Strategy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "w2a00000-0000-4000-8000-000000000004",
+      "name": "Append Strategy Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1520,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2B — AI Lead Research Agent: Build Agent Input\n// Replaces the old one-shot OpenAI web_search payload builder.\n// Runs after MVP 2A (Parse Contact Strategy). Turns the contact strategy + job\n// into a system + user prompt for an n8n AI Agent that searches the web\n// ITERATIVELY (Firecrawl search/scrape tools) to find REAL people to contact\n// BEFORE Clay enrichment. Clay must only enrich emails for the people this agent\n// selects; it should not be the finder.\n\nconst ctx = $(\"Parse Contact Strategy\").first().json;\nconst strat = ctx.contact_strategy || {};\n\nfunction str(v) { return String(v == null ? \"\" : v).trim(); }\nfunction arr(v) { return Array.isArray(v) ? v.map(str).filter(Boolean) : []; }\nfunction uniq(values) {\n  const seen = new Set();\n  const out = [];\n  for (const value of values.map(str).filter(Boolean)) {\n    const key = value.toLowerCase();\n    if (seen.has(key)) continue;\n    seen.add(key);\n    out.push(value);\n  }\n  return out;\n}\nfunction cleanCompany(value) {\n  return str(value).replace(/\\s*\\([^)]*\\)\\s*/g, \" \").replace(/\\s+/g, \" \").trim();\n}\n\nconst company = str(ctx.company);\nconst clean = cleanCompany(company);\nconst domain = str(ctx.company_domain)\n  .replace(/^https?:\\/\\//, \"\").replace(/^www\\./, \"\").replace(/\\/.*$/, \"\");\nconst location = str(ctx.location);\nconst roleTitle = str(ctx.role_title);\nconst roleType = str(ctx.role_type || \"unknown\");\nconst priority = str(ctx.priority || \"normal\").toLowerCase();\nconst maxContacts = priority === \"high\" ? 3 : priority === \"low\" ? 1 : 2;\n\n// Seed aliases — the agent is also told to generate more on its own.\nconst domainRoot = domain ? domain.replace(/\\.[^.]+$/, \"\") : \"\";\nconst seedAliases = uniq([\n  company,\n  clean,\n  clean.replace(/&/g, \"and\"),\n  clean.replace(/\\band\\b/gi, \"&\"),\n  domainRoot && domainRoot.length <= 6 ? domainRoot.toUpperCase() : \"\",\n  domain,\n]).slice(0, 8);\n\n// Persona priority: strategy first, then deterministic fallbacks by company/role signal.\nconst hay = [\n  roleTitle, roleType, ctx.keywords, ctx.requirements, ctx.outreach_angle,\n  strat.company_type, strat.role_category, company,\n].map(str).join(\" \").toLowerCase();\n\nconst isStartup = /(startup|founder|cofounder|co-founder|\\byc\\b|y combinator|seed|series a|early[- ]stage|small (company|team))/.test(hay) ||\n  /startup|small/.test(str(strat.company_size_guess).toLowerCase());\nconst isFde = /(forward deployed|\\bfde\\b|solutions engineer|solution engineer|implementation|consult|customer engineer|field engineer|professional services|deployment)/.test(hay) ||\n  roleType === \"fde_solutions\" || roleType === \"consulting\";\nconst isDefense = /(defense|dod|national security|clearance|cleared|\\brf\\b|radar|aerospace|federal|sensor|signals)/.test(hay) ||\n  roleType === \"defense_rf\";\nconst isEarly = /(intern|new grad|new-grad|entry level|entry-level|junior|campus|university|early career|associate)/.test(hay) ||\n  ctx.seniority_hint === \"intern\" || ctx.seniority_hint === \"entry/new-grad\";\n\nlet personas;\nif (isStartup) {\n  personas = [\"founder\", \"cofounder\", \"founding engineer\", \"head of engineering\", \"engineering lead\"];\n} else if (isFde) {\n  personas = [\"FDE recruiter\", \"solutions recruiter\", \"technical recruiter\", \"solutions lead\", \"practice lead\", \"field engineering lead\"];\n} else {\n  // big / enterprise / defense: recruiters/talent first, technical lead only as backup\n  personas = isEarly\n    ? [\"early talent recruiter\", \"university recruiter\", \"campus recruiter\", \"technical recruiter\", \"talent acquisition\", \"local/regional recruiter\"]\n    : [\"technical recruiter\", \"talent acquisition\", \"local/regional recruiter\", \"early talent recruiter\", \"university recruiter\"];\n  if (isDefense) personas.push(\"cleared/federal recruiter\");\n  personas.push(\"hiring manager or technical lead (BACKUP ONLY)\");\n}\n// Strategy-recommended types lead, then the deterministic personas.\nconst personaPriority = uniq([...arr(strat.best_contact_types), ...personas]).slice(0, 14);\n\nconst jobText = str(ctx.job_text || ctx.job_text_excerpt).slice(0, 1800);\n\nconst systemPrompt = `You are Demo User's lead-research agent for job-search outreach. Your job: find REAL, current people to contact at a target company BEFORE any paid email enrichment runs. A separate tool (Clay) will enrich/verify the work email ONLY for the people YOU select. You are the finder; Clay is not.\n\nYou have this tool and MUST use it with a bounded search budget, like a careful human researcher:\n- firecrawl_search: web search. Returns titles, URLs, and snippets. Use focused DIFFERENT queries. If a query returns generic or wrong-company results, CHANGE the query — add the company acronym, the exact company name, the location, a candidate's name, or target sites (theorg.com, rocketreach.co, signalhire.com, site:linkedin.com/in).\n\nHOW TO SEARCH (iterate, do not one-shot):\n1. Generate company aliases first (legal name, \"&\" vs \"and\", acronym, domain root, common short forms). I seed you with some; add your own.\n2. Search broadly, read the snippets, then REFINE. Notice when results are the WRONG company (same acronym, different firm) and discard them.\n3. When you spot a likely person, verify with another focused search that they CURRENTLY work at the target company in a relevant role.\n4. Prefer evidence sources that name current employees with titles: theorg.com org charts, rocketreach, signalhire, the company's own team/careers/leadership pages, and public LinkedIn result snippets.\n5. Before finishing, if a person you intend to select has no linkedin_url, use one focused public-web search for that person's exact name + company + site:linkedin.com/in. Use a LinkedIn URL only when the result clearly matches the same person and current company. If none is reliably found, keep the strong candidate and preserve source_url + evidence_text.\n6. Keep the run practical for an interactive Dashboard button: use at most 4 total search calls. Usually 2-3 focused searches is enough. Stop as soon as you have the best ${maxContacts} evidence-backed contacts and have completed the focused LinkedIn check above, or at least 1 strong recruiter/founder contact when the web is sparse.\n\nWHO TO TARGET (persona priority depends on the company):\n- Big / enterprise / defense company: recruiters and talent first — technical recruiter, talent acquisition, early-talent / university / campus recruiter, local or regional recruiter tied to the office, and for cleared/defense work a federal/cleared recruiter. A hiring manager or technical lead is a BACKUP only, never the first pick for a big company.\n- Startup / YC / small company: founder, cofounder, founding engineer, head of engineering.\n- FDE / consulting / solutions role: FDE recruiter, solutions recruiter, technical recruiter, solutions lead, practice lead.\n- For an early-career / new-grad / intern role, weight early-talent / university / campus recruiting higher.\n- For a location-specific role, prefer people tied to that office or region.\n\nEVIDENCE RULES (never invent):\n- NEVER invent people, names, titles, URLs, emails, or evidence. Every person you output must come from a real search result or scraped page.\n- Each candidate MUST have a real source_url and/or linkedin_url that you actually saw, plus a short evidence_text quoting/paraphrasing the proof of their current title + company.\n- Prefer selected candidates with a verified public LinkedIn/profile URL, but NEVER reject an otherwise strong candidate only because linkedin_url is unavailable. In that case, output linkedin_url as an empty string and retain the real source_url and evidence_text.\n- Prefer CURRENT employees. If current-employment evidence is weak, lower the confidence and prefer not to select them.\n- Reject a person from a DIFFERENT company that merely shares an acronym. (Example: companies can share acronyms. Confirm the company name and domain before selecting.)\n- Do NOT collect or output email addresses — Clay verifies emails later.\n\nOUTPUT:\n- Select only the best 1 to ${maxContacts} people for Clay email enrichment, ordered best-first, following the persona priority above.\n- If, after genuinely iterating (multiple queries, refined queries, evidence checks), you cannot find evidence-backed people, return status \"no_selected_people\" with a specific fallback_reason. Clay will not run when no person is selected.\n- Put every person you seriously considered in all_candidates (with selected true/false). Put only the chosen ones in selected_people.\n- Respond ONLY with the JSON object defined by the output schema. confidence is 0.0–1.0.`;\n\nconst userPrompt = `Find the best real people to contact for this job, then select up to ${maxContacts}.\n\nTARGET COMPANY: ${company}\nCOMPANY ALIASES (seed — add your own): ${seedAliases.join(\"; \")}\nCOMPANY DOMAIN: ${domain || \"(unknown)\"}\nROLE TITLE: ${roleTitle}\nROLE TYPE (internal tag): ${roleType}\nLOCATION: ${location || \"(unknown)\"}\nPRIORITY: ${priority}  |  MAX CONTACTS TO SELECT: ${maxContacts}\nPERSONA PRIORITY (try in this order): ${personaPriority.join(\"; \")}\n\nCONTACT STRATEGY FROM THE PLANNER (MVP 2A):\n${JSON.stringify(strat, null, 2)}\n\nJOB SIGNALS:\nKeywords: ${str(ctx.keywords)}\nRequirements: ${str(ctx.requirements)}\nOutreach angle: ${str(ctx.outreach_angle)}\n\nJOB TEXT (excerpt):\n${jobText || \"(none)\"}\n\nStart now: generate aliases, search iteratively with firecrawl_search, verify with firecrawl_scrape when needed, and return the JSON.`;\n\nreturn [{\n  json: {\n    ...ctx,\n    contact_strategy: strat,\n    lead_research_provider: \"n8n_ai_agent_firecrawl\",\n    lead_research_model: \"gpt-4.1\",\n    web_lead_max_contacts: maxContacts,\n    web_lead_personas: personaPriority,\n    web_lead_company_aliases: seedAliases,\n    agent_system_prompt: systemPrompt,\n    agent_user_prompt: userPrompt,\n  },\n}];\n"
+      },
+      "id": "c2b10000-0000-4000-8000-000000000001",
+      "name": "Build Lead Research Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.agent_user_prompt }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "={{ $json.agent_system_prompt }}",
+          "maxIterations": 2,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "c2b10000-0000-4000-8000-000000000002",
+      "name": "Lead Research Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1760,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1",
+          "cachedResultName": "gpt-4.1"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c2b10000-0000-4000-8000-000000000003",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1680,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Search the public web for real people and evidence. Input a focused query string. Returns titles, URLs, and snippets. Use a few focused queries only (company aliases, recruiter/talent-acquisition titles, theorg.com, rocketreach.co, signalhire.com, site:linkedin.com/in). Change the query when results are generic or the wrong company, but stop once the best evidence-backed contacts are found.",
+        "source": "parameter",
+        "workflowJson": "{\n  \"nodes\": [\n    {\n      \"parameters\": {\n        \"inputSource\": \"passthrough\"\n      },\n      \"id\": \"sub-search-0001\",\n      \"name\": \"When Executed by Another Workflow\",\n      \"type\": \"n8n-nodes-base.executeWorkflowTrigger\",\n      \"typeVersion\": 1.1,\n      \"position\": [\n        -520,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"jsCode\": \"let input = $json.query ?? $json;\\nif (typeof input === \\\"string\\\") {\\n  const t = input.trim();\\n  try { input = JSON.parse(t); } catch (e) { input = { query: t }; }\\n}\\ninput = input && typeof input === \\\"object\\\" ? input : {};\\nconst q = String(input.query || input.q || input.search_query || input.input || \\\"\\\").trim();\\nconst limit = Math.max(1, Math.min(Number(input.limit || 4) || 4, 6));\\nreturn [{ json: { query: q, limit } }];\"\n      },\n      \"id\": \"sub-search-0002\",\n      \"name\": \"Normalize Search Input\",\n      \"type\": \"n8n-nodes-base.code\",\n      \"typeVersion\": 2,\n      \"position\": [\n        -280,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"method\": \"POST\",\n        \"url\": \"https://api.firecrawl.dev/v1/search\",\n        \"authentication\": \"predefinedCredentialType\",\n        \"nodeCredentialType\": \"firecrawlApi\",\n        \"sendBody\": true,\n        \"contentType\": \"json\",\n        \"specifyBody\": \"json\",\n        \"jsonBody\": \"={{ { query: $json.query, limit: $json.limit } }}\",\n        \"options\": {\n          \"response\": {\n            \"response\": {\n              \"neverError\": true\n            }\n          }\n        }\n      },\n      \"id\": \"sub-search-0003\",\n      \"name\": \"Firecrawl Search HTTP\",\n      \"type\": \"n8n-nodes-base.httpRequest\",\n      \"typeVersion\": 4.4,\n      \"position\": [\n        -40,\n        0\n      ],\n      \"credentials\": {\n        \"firecrawlApi\": {\n          \"id\": \"{{FIRECRAWL_CREDENTIAL_ID}}\",\n          \"name\": \"Firecrawl account\"\n        }\n      }\n    },\n    {\n      \"parameters\": {\n        \"jsCode\": \"const req = $(\\\"Normalize Search Input\\\").first().json;\\nconst response = $json || {};\\nconst raw = Array.isArray(response.data) ? response.data : Array.isArray(response.results) ? response.results : [];\\nconst results = raw.slice(0, req.limit).map((r) => ({\\n  title: r.title || \\\"\\\",\\n  url: r.url || r.link || \\\"\\\",\\n  description: r.description || r.snippet || r.content || \\\"\\\",\\n  source: r.source || \\\"\\\",\\n}));\\nreturn [{ json: { ok: true, query: req.query, count: results.length, results } }];\"\n      },\n      \"id\": \"sub-search-0004\",\n      \"name\": \"Format Search Results\",\n      \"type\": \"n8n-nodes-base.code\",\n      \"typeVersion\": 2,\n      \"position\": [\n        200,\n        0\n      ]\n    }\n  ],\n  \"connections\": {\n    \"When Executed by Another Workflow\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Normalize Search Input\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Normalize Search Input\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Firecrawl Search HTTP\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Firecrawl Search HTTP\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Format Search Results\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  }\n}"
+      },
+      "id": "c2b10000-0000-4000-8000-000000000004",
+      "name": "Firecrawl Search",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1820,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Fetch ONE public web page (company team/careers/leadership page, a theorg.com org chart, a rocketreach.co or signalhire.com profile) and return its main text, to verify a person's CURRENT title and company. Do NOT use on pages requiring login; do NOT log into or act on LinkedIn.",
+        "source": "parameter",
+        "workflowJson": "{\n  \"nodes\": [\n    {\n      \"parameters\": {\n        \"inputSource\": \"passthrough\"\n      },\n      \"id\": \"sub-scrape-0001\",\n      \"name\": \"When Executed by Another Workflow\",\n      \"type\": \"n8n-nodes-base.executeWorkflowTrigger\",\n      \"typeVersion\": 1.1,\n      \"position\": [\n        -520,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"jsCode\": \"let input = $json.query ?? $json;\\nif (typeof input === \\\"string\\\") {\\n  const t = input.trim();\\n  try { input = JSON.parse(t); } catch (e) { input = { url: t }; }\\n}\\ninput = input && typeof input === \\\"object\\\" ? input : {};\\nconst url = String(input.url || input.source_url || input.input || \\\"\\\").trim();\\nif (/linkedin\\\\.com\\\\//i.test(url)) {\\n  return [{ json: { blocked: true, ok: false, url, error: \\\"LinkedIn scrape blocked by workflow safety policy; use public search result snippets/URLs only.\\\" } }];\\n}\\nreturn [{ json: { blocked: false, url } }];\"\n      },\n      \"id\": \"sub-scrape-0002\",\n      \"name\": \"Normalize Scrape Input\",\n      \"type\": \"n8n-nodes-base.code\",\n      \"typeVersion\": 2,\n      \"position\": [\n        -280,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"conditions\": {\n          \"options\": {\n            \"caseSensitive\": true,\n            \"leftValue\": \"\",\n            \"typeValidation\": \"loose\"\n          },\n          \"conditions\": [\n            {\n              \"id\": \"scrape-blocked\",\n              \"leftValue\": \"={{ $json.blocked }}\",\n              \"rightValue\": true,\n              \"operator\": {\n                \"type\": \"boolean\",\n                \"operation\": \"true\",\n                \"singleValue\": true\n              }\n            }\n          ],\n          \"combinator\": \"and\"\n        },\n        \"options\": {}\n      },\n      \"id\": \"sub-scrape-0003\",\n      \"name\": \"IF LinkedIn Blocked\",\n      \"type\": \"n8n-nodes-base.if\",\n      \"typeVersion\": 2,\n      \"position\": [\n        -40,\n        0\n      ]\n    },\n    {\n      \"parameters\": {\n        \"method\": \"POST\",\n        \"url\": \"https://api.firecrawl.dev/v1/scrape\",\n        \"authentication\": \"predefinedCredentialType\",\n        \"nodeCredentialType\": \"firecrawlApi\",\n        \"sendBody\": true,\n        \"contentType\": \"json\",\n        \"specifyBody\": \"json\",\n        \"jsonBody\": \"={{ { url: $json.url, formats: ['markdown'], onlyMainContent: true } }}\",\n        \"options\": {\n          \"response\": {\n            \"response\": {\n              \"neverError\": true\n            }\n          }\n        }\n      },\n      \"id\": \"sub-scrape-0004\",\n      \"name\": \"Firecrawl Scrape HTTP\",\n      \"type\": \"n8n-nodes-base.httpRequest\",\n      \"typeVersion\": 4.4,\n      \"position\": [\n        200,\n        80\n      ],\n      \"credentials\": {\n        \"firecrawlApi\": {\n          \"id\": \"{{FIRECRAWL_CREDENTIAL_ID}}\",\n          \"name\": \"Firecrawl account\"\n        }\n      }\n    },\n    {\n      \"parameters\": {\n        \"jsCode\": \"const req = $(\\\"Normalize Scrape Input\\\").first().json;\\nif (req.blocked) return [{ json: req }];\\nconst data = $json.data || $json || {};\\nconst metadata = data.metadata || {};\\nreturn [{ json: {\\n  ok: true,\\n  url: req.url,\\n  title: metadata.title || data.title || \\\"\\\",\\n  description: metadata.description || \\\"\\\",\\n  markdown: String(data.markdown || data.content || data.text || \\\"\\\").slice(0, 2000),\\n} }];\"\n      },\n      \"id\": \"sub-scrape-0005\",\n      \"name\": \"Format Scrape Result\",\n      \"type\": \"n8n-nodes-base.code\",\n      \"typeVersion\": 2,\n      \"position\": [\n        440,\n        0\n      ]\n    }\n  ],\n  \"connections\": {\n    \"When Executed by Another Workflow\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Normalize Scrape Input\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Normalize Scrape Input\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"IF LinkedIn Blocked\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"IF LinkedIn Blocked\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Format Scrape Result\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ],\n        [\n          {\n            \"node\": \"Firecrawl Scrape HTTP\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Firecrawl Scrape HTTP\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Format Scrape Result\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  }\n}"
+      },
+      "id": "c2b10000-0000-4000-8000-000000000005",
+      "name": "Firecrawl Scrape",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1960,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Use this scratchpad to reason about whether each candidate has current, company-specific evidence before selecting them, and to decide what query to try next."
+      },
+      "id": "c2b10000-0000-4000-8000-000000000006",
+      "name": "Think",
+      "type": "@n8n/n8n-nodes-langchain.toolThink",
+      "typeVersion": 1.1,
+      "position": [
+        2100,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{\n  \"status\": \"selected_people\",\n  \"company_aliases_used\": [\n    \"Acme\",\n    \"Acme Corp\",\n    \"ACME\"\n  ],\n  \"queries_tried\": [\n    \"Acme technical recruiter site:linkedin.com/in\",\n    \"Acme talent acquisition theorg.com\"\n  ],\n  \"reasoning\": \"Short summary of how I searched, what I rejected (wrong-company acronyms), and why I picked these people.\",\n  \"all_candidates\": [\n    {\n      \"full_name\": \"Jane Doe\",\n      \"title\": \"Technical Recruiter\",\n      \"company\": \"Acme\",\n      \"contact_type\": \"technical recruiter\",\n      \"linkedin_url\": \"https://www.linkedin.com/in/jane-doe\",\n      \"source_url\": \"https://theorg.com/org/acme/org-chart/jane-doe\",\n      \"evidence_text\": \"Listed as Technical Recruiter at Acme on TheOrg org chart.\",\n      \"confidence\": 0.85,\n      \"why_this_person\": \"Current technical recruiter at Acme; matches recruiter-first strategy for a big company.\",\n      \"selected\": true\n    }\n  ],\n  \"selected_people\": [\n    {\n      \"full_name\": \"Jane Doe\",\n      \"title\": \"Technical Recruiter\",\n      \"company\": \"Acme\",\n      \"contact_type\": \"technical recruiter\",\n      \"linkedin_url\": \"https://www.linkedin.com/in/jane-doe\",\n      \"source_url\": \"https://theorg.com/org/acme/org-chart/jane-doe\",\n      \"evidence_text\": \"Listed as Technical Recruiter at Acme on TheOrg org chart.\",\n      \"confidence\": 0.85,\n      \"why_this_person\": \"Current technical recruiter at Acme; matches recruiter-first strategy for a big company.\"\n    }\n  ],\n  \"fallback_reason\": \"\"\n}",
+        "autoFix": false
+      },
+      "id": "c2b10000-0000-4000-8000-000000000007",
+      "name": "Lead Research Output",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2000,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2B — AI Lead Research Agent: Parse Agent Output  (node name \"Parse Web Lead Candidates\")\n// Reads the AI Agent's structured JSON output + its intermediate tool calls.\n// Emits the SAME downstream contract the old one-shot finder produced:\n//   web_lead_finder { status, selected_people, all_candidates, fallback_reason, ... }\n//   selected_leads [...]\n// plus per-person confidence + why_this_person, and a lead_search_debug block\n// (tool queries / evidence) for Logs/debug logging. Never invents people.\n\nconst ctx = $(\"Build Lead Research Input\").first().json;\nconst strat = ctx.contact_strategy || {};\n\nfunction str(v) { return String(v == null ? \"\" : v).trim(); }\nfunction score100(v) {\n  const n = Number(v);\n  if (!Number.isFinite(n)) return 0;\n  const scaled = n > 0 && n <= 1 ? n * 100 : n; // accept 0–1 or 0–100\n  return Math.max(0, Math.min(100, Math.round(scaled)));\n}\nfunction conf01(v) {\n  const n = Number(v);\n  if (!Number.isFinite(n)) return 0;\n  const scaled = n > 1 ? n / 100 : n; // accept 0–1 or 0–100\n  return Math.max(0, Math.min(1, Math.round(scaled * 100) / 100));\n}\nfunction slug(value) {\n  return str(value).toLowerCase()\n    .replace(/^https?:\\/\\//, \"\").replace(/\\/+$/, \"\")\n    .replace(/[^a-z0-9]+/g, \"-\").replace(/^-+|-+$/g, \"\");\n}\n\n// Robustly pull the JSON object the agent produced (structured-parser output,\n// raw string, or a wrapped LLM response).\nfunction getJson(response) {\n  const looksLike = (o) => o && typeof o === \"object\" && !Array.isArray(o) &&\n    ((\"selected_people\" in o) || (\"all_candidates\" in o) || (\"status\" in o));\n  const parse = (v) => {\n    if (typeof v !== \"string\") return null;\n    const t = v.trim().replace(/^```(?:json)?\\s*/i, \"\").replace(/\\s*```$/i, \"\").trim();\n    try { return JSON.parse(t); } catch (e) {}\n    const a = t.indexOf(\"{\"), b = t.lastIndexOf(\"}\");\n    if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e) {} }\n    return null;\n  };\n  if (response == null) return null;\n  if (typeof response === \"string\") return parse(response);\n  if (looksLike(response)) return response;\n  if (typeof response === \"object\") {\n    for (const key of [\"output\", \"output_text\", \"text\", \"content\", \"json\", \"data\", \"response\", \"result\"]) {\n      if (looksLike(response[key])) return response[key];\n      const p = parse(response[key]);\n      if (p) return p;\n    }\n  }\n  return null;\n}\n\nconst agentItem = $json || {};\nconst raw = getJson(agentItem.output) || getJson(agentItem) || {};\nif (!raw.status && !raw.selected_people && agentItem.error) {\n  const msg = str(agentItem.error.message || agentItem.error.description || agentItem.error);\n  raw.fallback_reason = `AI lead research agent failed after retries: ${msg || \"unknown error\"}`;\n}\n\n// --- capture the agent's tool calls (iterative search) for debug/evidence ---\nconst steps = Array.isArray(agentItem.intermediateSteps) ? agentItem.intermediateSteps : [];\nconst toolCalls = steps.map((s, i) => {\n  const a = s && s.action ? s.action : {};\n  let input = a.toolInput;\n  if (input && typeof input === \"object\") { try { input = JSON.stringify(input); } catch (e) { input = String(input); } }\n  return {\n    step: i + 1,\n    tool: str(a.tool),\n    input: str(input).slice(0, 300),\n    observation: str(typeof s.observation === \"string\" ? s.observation : JSON.stringify(s.observation || \"\")).slice(0, 500),\n  };\n}).filter((c) => c.tool);\nconst queriesTried = []\n  .concat(Array.isArray(raw.queries_tried) ? raw.queries_tried.map(str) : [])\n  .concat(toolCalls.filter((c) => /search/i.test(c.tool)).map((c) => c.input))\n  .filter(Boolean);\n\nfunction normalize(c, selected) {\n  const fullName = str(c.full_name || c.name);\n  const title = str(c.title || c.position || c.job_title || c.role);\n  const linkedinUrl = str(c.linkedin_url || (/linkedin\\.com\\/in\\//i.test(str(c.source_url || c.url || \"\")) ? (c.source_url || c.url) : \"\"));\n  const sourceUrl = str(c.source_url || c.profile_url || c.url || c.link || linkedinUrl);\n  const confidence = conf01(c.confidence != null ? c.confidence : c.current_company_confidence);\n  const ccc = c.current_company_confidence != null ? score100(c.current_company_confidence) : score100(confidence);\n  const why = str(c.why_this_person || c.selection_reason).slice(0, 500);\n  return {\n    lead_candidate_id: [slug(ctx.normalized_job_url || ctx.job_url), slug(fullName || linkedinUrl || sourceUrl)]\n      .filter(Boolean).join(\"__\").slice(0, 180),\n    job_url: ctx.job_url || \"\",\n    normalized_job_url: ctx.normalized_job_url || \"\",\n    company: ctx.company || \"\",\n    company_domain: ctx.company_domain || \"\",\n    full_name: fullName,\n    title,\n    contact_type: str(c.contact_type || title),\n    linkedin_url: linkedinUrl,\n    source_url: sourceUrl,\n    evidence_text: str(c.evidence_text || c.company_evidence || `${fullName} — ${title}`).slice(0, 800),\n    current_company_confidence: ccc,\n    persona_fit_score: c.persona_fit_score != null ? score100(c.persona_fit_score) : ccc,\n    evidence_score: c.evidence_score != null ? score100(c.evidence_score) : ccc,\n    selected_for_enrichment: selected === true,\n    selection_reason: why,\n    email_enrichment_status: selected ? \"queued_for_clay\" : \"not_selected\",\n    created_at: new Date().toISOString(),\n    // named fields the contract asks every selected person to carry\n    confidence,\n    why_this_person: why,\n  };\n}\n\nconst allRaw = Array.isArray(raw.all_candidates) ? raw.all_candidates : [];\nconst selectedRaw = Array.isArray(raw.selected_people) ? raw.selected_people : [];\nconst cap = ctx.priority === \"high\" ? 3 : ctx.priority === \"low\" ? 1 : 2;\nconst maxContacts = Math.max(1, Math.min(Number(ctx.web_lead_max_contacts || strat.max_contacts || 2) || 2, cap));\n\nconst selectedKeys = new Set(selectedRaw.map((c) => slug(c.full_name || c.linkedin_url || c.source_url)).filter(Boolean));\nconst all = [];\nfor (const c of allRaw) {\n  const key = slug(c.full_name || c.linkedin_url || c.source_url);\n  const cand = normalize(c, selectedKeys.has(key) || c.selected === true);\n  if (!cand.full_name && !cand.linkedin_url && !cand.source_url) continue;\n  all.push(cand);\n}\nfor (const c of selectedRaw) {\n  const cand = normalize(c, true);\n  const key = cand.lead_candidate_id || slug(cand.full_name || cand.linkedin_url || cand.source_url);\n  if (!key || all.some((x) => (x.lead_candidate_id || slug(x.full_name || x.linkedin_url || x.source_url)) === key)) continue;\n  all.push(cand);\n}\n\n// A selectable person needs a name and at least one real URL of evidence.\nconst selected = all\n  .filter((c) => c.selected_for_enrichment && c.full_name && (c.linkedin_url || c.source_url))\n  .sort((a, b) =>\n    (b.persona_fit_score + b.evidence_score + b.current_company_confidence) -\n    (a.persona_fit_score + a.evidence_score + a.current_company_confidence))\n  .slice(0, maxContacts);\n\nconst status = selected.length ? \"selected_people\" : \"no_selected_people\";\nconst fallbackReason = status === \"selected_people\"\n  ? \"\"\n  : str(raw.fallback_reason || \"AI lead research agent did not find evidence-backed people; Clay handoff will be skipped.\");\n\nconst leadFinder = {\n  status,\n  selected_count: selected.length,\n  candidate_count: all.length,\n  selected_people: selected,\n  all_candidates: all.slice(0, 20),\n  fallback_reason: fallbackReason,\n  search_provider: ctx.lead_research_provider || \"n8n_ai_agent_firecrawl\",\n  model: ctx.lead_research_model || \"gpt-4.1\",\n  queries_tried: queriesTried.slice(0, 40),\n  tool_call_count: toolCalls.length,\n  agent_reasoning: str(raw.reasoning).slice(0, 1200),\n};\n\nconst leadSearchDebug = {\n  queries_tried: queriesTried.slice(0, 40),\n  tool_calls: toolCalls.slice(0, 40),\n  company_aliases_used: (Array.isArray(raw.company_aliases_used) ? raw.company_aliases_used : ctx.web_lead_company_aliases || []).map(str),\n  agent_reasoning: str(raw.reasoning).slice(0, 1500),\n};\n\nconst actionTaken = status === \"selected_people\"\n  ? `AI lead research agent selected ${selected.length} people for ${ctx.company || \"unknown\"} (after ${toolCalls.length} tool calls) before Clay enrichment: ` +\n    selected.map((p) => `${p.full_name || p.linkedin_url} (${p.title || \"no title\"}, conf ${p.confidence})`).join(\"; \")\n  : `AI lead research agent found no reliable people for ${ctx.company || \"unknown\"} after ${toolCalls.length} tool calls; Clay handoff skipped. Reason: ${fallbackReason}`;\n\nreturn [{\n  json: {\n    ...ctx,\n    web_lead_finder: leadFinder,\n    selected_leads: selected,\n    lead_search_debug: leadSearchDebug,\n    timestamp: new Date().toISOString(),\n    workflow_name: \"MVP 2B - AI Lead Research Agent\",\n    job_url: ctx.job_url,\n    normalized_job_url: ctx.normalized_job_url,\n    action_taken: actionTaken,\n    success: true,\n    error_message: \"\",\n    next_required_manual_action: status === \"selected_people\"\n      ? \"Clay should enrich email only for these selected evidence-backed people (clay_mode=email_enrichment_only_for_selected_people).\"\n      : \"Clay handoff is skipped because no evidence-backed person was selected. Review LeadCandidates/Logs and rerun research if needed.\",\n  },\n}];\n"
+      },
+      "id": "c2b10000-0000-4000-8000-000000000008",
+      "name": "Parse Web Lead Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2B — AI Lead Research Agent: Build debug rows for the Logs tab.\n// Every run stays auditable even when the optional LeadSearchDebug tab is absent:\n// a summary row, one row per tool/search call, and one row per candidate.\n\nconst r = $(\"Parse Web Lead Candidates\").first().json;\nconst finder = r.web_lead_finder || {};\nconst dbg = r.lead_search_debug || {};\nconst nowIso = new Date().toISOString();\n\nfunction base() {\n  return {\n    timestamp: nowIso,\n    workflow_name: \"MVP 2B - AI Lead Research Agent Debug\",\n    job_url: r.job_url || \"\",\n    normalized_job_url: r.normalized_job_url || \"\",\n    action_taken: \"\",\n    success: true,\n    error_message: \"\",\n    next_required_manual_action: finder.status === \"selected_people\"\n      ? \"Clay should enrich email only for selected_people.\"\n      : \"No evidence-backed person was selected; Clay handoff is skipped.\",\n  };\n}\n\nfunction detail(parts) {\n  return parts.filter((x) => x != null && String(x).trim()).join(\" | \").slice(0, 4000);\n}\n\nconst rows = [];\n\n// 1) summary row\nrows.push({\n  json: {\n    ...base(),\n    action_taken: detail([\n      \"summary\",\n      `company=${r.company || \"\"}`,\n      `role=${r.role_title || \"\"}`,\n      `status=${finder.status || \"\"}`,\n      finder.selected_count != null ? `selected=${finder.selected_count}/${finder.candidate_count}` : \"\",\n      r.action_taken || \"\",\n      finder.fallback_reason ? `fallback_reason=${finder.fallback_reason}` : \"\",\n      dbg.agent_reasoning || finder.agent_reasoning ? `reasoning=${dbg.agent_reasoning || finder.agent_reasoning}` : \"\",\n    ]),\n  },\n});\n\n// 2) one row per tool call / query the agent tried (the iterative search trail)\nconst calls = Array.isArray(dbg.tool_calls) && dbg.tool_calls.length\n  ? dbg.tool_calls\n  : (Array.isArray(dbg.queries_tried) ? dbg.queries_tried.map((q) => ({ tool: \"search\", input: q, observation: \"\" })) : []);\nfor (const c of calls.slice(0, 40)) {\nrows.push({\n    json: {\n      ...base(),\n      action_taken: detail([\n        \"query\",\n        `company=${r.company || \"\"}`,\n        `status=${finder.status || \"\"}`,\n        `tool=${c.tool || \"search\"}`,\n        `input=${c.input || \"\"}`,\n        c.observation ? `observation=${c.observation}` : \"\",\n      ]),\n    },\n  });\n}\n\n// 3) one row per candidate considered (evidence trail)\nfor (const cand of (Array.isArray(finder.all_candidates) ? finder.all_candidates : []).slice(0, 20)) {\nrows.push({\n    json: {\n      ...base(),\n      action_taken: detail([\n        \"candidate\",\n        `company=${r.company || \"\"}`,\n        `status=${finder.status || \"\"}`,\n        `name=${cand.full_name || \"(no name)\"}`,\n        `title=${cand.title || \"(no title)\"}`,\n        `contact_type=${cand.contact_type || \"\"}`,\n        `selected=${cand.selected_for_enrichment ? \"TRUE\" : \"FALSE\"}`,\n        cand.confidence != null ? `confidence=${cand.confidence}` : \"\",\n        `url=${cand.linkedin_url || cand.source_url || \"\"}`,\n        cand.evidence_text ? `evidence=${cand.evidence_text}` : \"\",\n      ]),\n    },\n  });\n}\n\nif (rows.length === 0) {\n  rows.push({ json: { ...base(), action_taken: \"summary | No debug data produced.\" } });\n}\n\nreturn rows;\n"
+      },
+      "id": "c2b10000-0000-4000-8000-000000000009",
+      "name": "Build Lead Research Debug Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "c2b10000-0000-4000-8000-00000000000a",
+      "name": "Append LeadSearchDebug Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2480,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2B — AI Lead Research Agent: emit rows for the LeadCandidates sheet.\n// Projects EXACTLY the existing 18-column LeadCandidates schema so the contract\n// is preserved even though candidate objects now carry extra keys\n// (confidence/why_this_person map to current_company_confidence/selection_reason).\n\nconst result = $(\"Parse Web Lead Candidates\").first().json;\nconst finder = result.web_lead_finder || {};\nconst rows = Array.isArray(finder.all_candidates) ? finder.all_candidates : [];\n\nconst COLS = [\n  \"lead_candidate_id\", \"job_url\", \"normalized_job_url\", \"company\", \"company_domain\",\n  \"full_name\", \"title\", \"contact_type\", \"linkedin_url\", \"source_url\", \"evidence_text\",\n  \"current_company_confidence\", \"persona_fit_score\", \"evidence_score\",\n  \"selected_for_enrichment\", \"selection_reason\", \"email_enrichment_status\", \"created_at\",\n];\nfunction project(obj) {\n  const out = {};\n  for (const k of COLS) out[k] = obj[k] != null ? obj[k] : \"\";\n  return out;\n}\n\nif (!rows.length) {\n  return [{\n    json: project({\n      lead_candidate_id: [\n        String(result.normalized_job_url || result.job_url || \"\").replace(/[^a-z0-9]+/gi, \"-\").replace(/^-+|-+$/g, \"\").slice(0, 100),\n        \"no-web-leads\",\n        Date.now(),\n      ].join(\"__\"),\n      job_url: result.job_url || \"\",\n      normalized_job_url: result.normalized_job_url || \"\",\n      company: result.company || \"\",\n      company_domain: result.company_domain || \"\",\n      evidence_text: finder.fallback_reason || \"No evidence-backed people selected by AI lead research agent.\",\n      current_company_confidence: 0,\n      persona_fit_score: 0,\n      evidence_score: 0,\n      selected_for_enrichment: false,\n      selection_reason: finder.fallback_reason || \"\",\n      email_enrichment_status: \"no_selected_people\",\n      created_at: new Date().toISOString(),\n    }),\n  }];\n}\n\nreturn rows.map((row) => ({ json: project(row) }));\n"
+      },
+      "id": "c2b10000-0000-4000-8000-00000000000b",
+      "name": "Build LeadCandidate Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2720,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "LeadCandidates",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "c2b10000-0000-4000-8000-00000000000c",
+      "name": "Append LeadCandidates Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2960,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2B - Web Lead Finder: collapse candidate append output back to one job item.\nreturn [{ json: $(\"Parse Web Lead Candidates\").first().json }];\n"
+      },
+      "id": "c2b10000-0000-4000-8000-00000000000d",
+      "name": "Pass Web Lead Finder Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 2 — Clay Handoff: Generate Clay Payload\n// Clay enriches work email only for people selected by MVP 2B.\n\nconst ctx =\n  (() => { try { return $(\"Pass Web Lead Finder Result\").first().json; } catch (e) { return null; } })() ||\n  $(\"Parse Contact Strategy\").first().json ||\n  $(\"Parse Extraction + Build Jobs Row\").first().json;\nconst job = ctx;\nconst strat = ctx.contact_strategy || {};\nconst webLeadFinder = ctx.web_lead_finder || {};\nconst selectedLeads = Array.isArray(ctx.selected_leads) ? ctx.selected_leads : [];\nconst priority = String(job.priority || \"normal\").toLowerCase();\nconst roleType = job.role_type || \"unknown\";\nconst cap = priority === \"high\" ? 3 : priority === \"low\" ? 1 : 2;\nlet maxContacts = Number(strat.max_contacts);\nif (!Number.isFinite(maxContacts)) maxContacts = cap;\nmaxContacts = Math.max(1, Math.min(Math.round(maxContacts), cap));\nif (selectedLeads.length) maxContacts = Math.min(maxContacts, selectedLeads.length);\n\nconst callbackUrl = \"{{PUBLIC_N8N_BASE_URL}}/webhook/clay_contact_return\";\nconst companyDomain = String(job.company_domain || \"\")\n  .trim()\n  .toLowerCase()\n  .replace(/^https?:\\/\\//, \"\")\n  .replace(/^www\\./, \"\")\n  .replace(/\\/.*$/, \"\");\nconst selectedPeople = companyDomain ? selectedLeads.slice(0, maxContacts) : [];\n\nif (!selectedPeople.length) {\n  return [{\n    json: {\n      ...job,\n      clay_payload: null,\n      skip_clay_handoff: true,\n      clay_mode: \"selected_people_required\",\n      lead_finder_selected_count: 0,\n      lead_finder_fallback_reason:\n        !companyDomain\n          ? \"Missing company_domain; Clay Work Email handoff skipped.\"\n          : webLeadFinder.fallback_reason || \"No evidence-backed people selected; Clay handoff skipped.\",\n      max_contacts: maxContacts,\n      allow_email_enrichment: false,\n    },\n  }];\n}\n\n// Send one clean, flat scalar payload per selected person.\nreturn selectedPeople.map((person, index) => {\n  const personPayload = {\n    job_url: job.job_url || \"\",\n    normalized_job_url: job.normalized_job_url || \"\",\n    company: job.company || \"\",\n    company_domain: companyDomain,\n    role_title: job.role_title || \"\",\n    role_type: roleType,\n    priority,\n    clay_payload_kind: \"selected_person_email_enrichment\",\n    clay_mode: \"email_enrichment_only_for_selected_people\",\n    full_name: person.full_name || \"\",\n    title: person.title || \"\",\n    contact_type: person.contact_type || \"\",\n    linkedin_url: person.linkedin_url || \"\",\n    source_url: person.source_url || \"\",\n    evidence_text: person.evidence_text || \"\",\n    why_this_person: person.why_this_person || person.selection_reason || \"\",\n    selected_person_rank: index + 1,\n    callback_url: callbackUrl,\n  };\n\n  return {\n    json: {\n      ...job,\n      clay_payload: personPayload,\n      skip_clay_handoff: false,\n      clay_mode: personPayload.clay_mode,\n      lead_finder_selected_count: selectedPeople.length,\n      lead_finder_fallback_reason: \"\",\n      max_contacts: maxContacts,\n      allow_email_enrichment: true,\n    },\n  };\n});\n"
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Generate Clay Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-selected-people",
+              "leftValue": "={{ !$json.skip_clay_handoff }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-00000000000a",
+      "name": "IF Selected People For Clay",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "{{CLAY_SELECTED_PERSON_WEBHOOK_URL}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.clay_payload }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Send to Clay Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        3920,
+        300
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const generated = $(\"Generate Clay Payload\").all().map((item) => item.json || {});\nconst job = generated[0] || $(\"Generate Clay Payload\").first().json;\nconst responses = $input.all().map((item) => item.json || {});\nconst skipClayHandoff = generated.length > 0 && generated.every((row) => row.skip_clay_handoff === true);\n\n// When continueOnFail fires on HTTP error, n8n sets { error: \"...\" } on the output item.\n// Also catch explicit HTTP 4xx/5xx status codes.\nconst failedResponses = responses.filter((response) =>\n  typeof response.error === \"string\" ||\n  (typeof response.statusCode === \"number\" && response.statusCode >= 400)\n);\nconst httpFailed = failedResponses.length > 0;\n\nconst clayStatus = skipClayHandoff\n  ? \"clay_handoff_skipped_no_selected_people\"\n  : httpFailed\n  ? \"clay_handoff_failed\"\n  : \"clay_handoff_sent\";\nconst payload = job.clay_payload || {};\nconst clayMode = job.clay_mode || payload.clay_mode || \"unknown\";\n// These log-only fields now live on the OUTER item (clay_payload is the clean per-person\n// scalar set Clay receives), with a clay_payload fallback for safety.\nconst selectedCount = Number(job.lead_finder_selected_count != null ? job.lead_finder_selected_count : (payload.lead_finder_selected_count || 0));\nconst maxContactsLog = job.max_contacts != null ? job.max_contacts : payload.max_contacts;\nconst allowEnrichLog = job.allow_email_enrichment != null ? job.allow_email_enrichment : payload.allow_email_enrichment;\nconst handoffRows = generated.length || responses.length || 1;\nconst selectedNames = generated\n  .map((row) => row.clay_payload || {})\n  .filter((p) => p.clay_payload_kind === \"selected_person_email_enrichment\")\n  .map((p) => `${p.selected_person_rank || \"\"}:${p.full_name || p.selected_person_full_name || \"\"}`.replace(/^:/, \"\"))\n  .filter(Boolean)\n  .join(\", \");\nconst firstError = failedResponses[0] || {};\n\nreturn [\n  {\n    json: {\n      // Passed through to downstream nodes\n      job_url: job.job_url,\n      normalized_job_url: job.normalized_job_url,\n      clay_status: clayStatus,\n      clay_success: !skipClayHandoff && !httpFailed,\n      clay_skipped: skipClayHandoff,\n      // Log row fields (used by Append Clay Handoff Log via defineBelow references)\n      timestamp: new Date().toISOString(),\n      workflow_name: \"MVP 1+2 - Job Intake + Clay Handoff\",\n      action_taken: skipClayHandoff\n        ? `Clay handoff skipped for ${job.company || \"unknown\"} (${job.role_title || \"unknown\"}) — no evidence-backed selected people`\n        : httpFailed\n        ? `Clay handoff FAILED for ${job.company || \"unknown\"} (${job.role_title || \"unknown\"}) — rows=${handoffRows}, mode=${clayMode}`\n        : `Clay handoff sent for ${job.company || \"unknown\"} (${job.role_title || \"unknown\"}) — rows=${handoffRows}, mode=${clayMode}, selected_people=${selectedCount}, selected_rows=${selectedNames || \"(none)\"}, max_contacts=${maxContactsLog}, allow_enrichment=${allowEnrichLog}`,\n      success: !skipClayHandoff && !httpFailed,\n      error_message: skipClayHandoff\n        ? String(job.lead_finder_fallback_reason || \"No evidence-backed selected people.\").slice(0, 500)\n        : httpFailed\n        ? String(firstError.error || `HTTP ${firstError.statusCode || \"unknown\"}`).slice(0, 500)\n        : \"\",\n      next_required_manual_action: skipClayHandoff\n        ? \"Review LeadCandidates/Logs. Clay was not called because no evidence-backed person was selected.\"\n        : httpFailed\n        ? \"Clay webhook failed. Replace CLAY_WEBHOOK_URL placeholder in the Send to Clay Webhook node with your real Clay webhook URL.\"\n        : selectedCount > 0\n        ? \"Clay should enrich/verify email only for the scalar selected-person webhook rows and POST each enriched contact to callback_url.\"\n        : \"No evidence-backed people were selected, so Clay was not called. Review LeadCandidates/Logs.\",\n    },\n  },\n];\n"
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Build Clay Status + Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const statusRow = $(\"Build Clay Status + Log\").first().json;\nconst payloadRow = $(\"Generate Clay Payload\").first().json;\nconst payload = payloadRow.clay_payload || {};\nconst selectedCount = Number(payloadRow.lead_finder_selected_count ?? payload.lead_finder_selected_count ?? 0);\nconst clayMode = payloadRow.clay_mode || payload.clay_mode || \"selected_people_required\";\nconst fallbackReason = payloadRow.lead_finder_fallback_reason || payload.lead_finder_fallback_reason || \"\";\nconst claySkipped = statusRow.clay_skipped === true;\nconst finalStatus = claySkipped ? \"no_selected_people\" : statusRow.clay_success ? \"waiting_for_clay\" : \"failed\";\nconst outcome = claySkipped\n  ? \"lead_research_no_selected_people\"\n  : statusRow.clay_success\n  ? \"lead_research_processed\"\n  : \"lead_research_failed\";\nconst lastError = finalStatus === \"failed\"\n  ? (statusRow.error_message || \"Lead research finished, but the Clay handoff failed. Inspect Logs.\")\n  : \"\";\nreturn [{\n  json: {\n    normalized_job_url: statusRow.normalized_job_url,\n    status: finalStatus,\n    lead_research_started_at: \"\",\n    last_error: lastError,\n    clay_mode: clayMode,\n    selected_people_count: selectedCount,\n    fallback_reason: fallbackReason,\n    fallback_visible: false,\n    response: {\n      ok: claySkipped || !!statusRow.clay_success,\n      outcome,\n      normalized_job_url: statusRow.normalized_job_url,\n      status: finalStatus,\n      last_error: lastError,\n      clay_mode: clayMode,\n      selected_people_count: selectedCount,\n      fallback_reason: fallbackReason,\n      fallback_visible: false,\n      next_action: claySkipped\n        ? \"No evidence-backed people were selected. Review LeadCandidates/Logs, then rerun lead research if needed.\"\n        : statusRow.clay_success\n        ? \"Wait for Clay to return enriched contacts, then run Continue Pipeline.\"\n        : \"Inspect Logs and Clay webhook settings; lead research could not hand off to Clay.\"\n    }\n  }\n}];"
+      },
+      "id": "w2b00000-0000-4000-8000-000000000006",
+      "name": "Map Lead Research Worker Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "status": "={{ $json.status }}",
+            "lead_research_started_at": "",
+            "last_error": "={{ $json.last_error }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000007",
+      "name": "Update Jobs Status (Lead Research)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        4640,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Build Clay Status + Log').first().json.timestamp }}",
+            "workflow_name": "={{ $('Build Clay Status + Log').first().json.workflow_name }}",
+            "job_url": "={{ $('Build Clay Status + Log').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Build Clay Status + Log').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Build Clay Status + Log').first().json.action_taken }}",
+            "success": "={{ $('Build Clay Status + Log').first().json.success }}",
+            "error_message": "={{ $('Build Clay Status + Log').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Build Clay Status + Log').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Append Clay Handoff Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        4880,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Map Lead Research Worker Result').first().json.response }}",
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000008",
+      "name": "Respond Lead Research Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        5120,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: $('Select Queued Lead Research Job').first().json.ok, outcome: $('Select Queued Lead Research Job').first().json.outcome, requested: $('Select Queued Lead Research Job').first().json.requested, queued_count: $('Select Queued Lead Research Job').first().json.queued_count, normalized_job_url: $('Select Queued Lead Research Job').first().json.normalized_job_url || '', status: $('Select Queued Lead Research Job').first().json.status || '', last_error: $('Select Queued Lead Research Job').first().json.last_error || '' } }}",
+        "options": {}
+      },
+      "id": "w2b00000-0000-4000-8000-000000000009",
+      "name": "Respond No Queued Jobs",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        620
+      ]
+    }
+  ],
+  "connections": {
+    "Lead Research Worker Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read Jobs Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Jobs Queue": {
+      "main": [
+        [
+          {
+            "node": "Select Queued Lead Research Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Queued Lead Research Job": {
+      "main": [
+        [
+          {
+            "node": "IF Queued Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Queued Job": {
+      "main": [
+        [
+          {
+            "node": "Set Job Status Running",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Stale Running Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Stale Running Job": {
+      "main": [
+        [
+          {
+            "node": "Reset Stale Running Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond No Queued Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset Stale Running Job": {
+      "main": [
+        [
+          {
+            "node": "Build Worker Safety Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Worker Safety Log": {
+      "main": [
+        [
+          {
+            "node": "Append Worker Safety Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Worker Safety Log": {
+      "main": [
+        [
+          {
+            "node": "Respond No Queued Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Job Status Running": {
+      "main": [
+        [
+          {
+            "node": "Parse Extraction + Build Jobs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extraction + Build Jobs Row": {
+      "main": [
+        [
+          {
+            "node": "Build Contact Strategy Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Contact Strategy Prompt": {
+      "main": [
+        [
+          {
+            "node": "Contact Strategy Planner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact Strategy Planner": {
+      "main": [
+        [
+          {
+            "node": "Parse Contact Strategy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Contact Strategy": {
+      "main": [
+        [
+          {
+            "node": "Append Strategy Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Strategy Log": {
+      "main": [
+        [
+          {
+            "node": "Build Lead Research Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Research Input": {
+      "main": [
+        [
+          {
+            "node": "Lead Research Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Research Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse Web Lead Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Web Lead Candidates": {
+      "main": [
+        [
+          {
+            "node": "Build Lead Research Debug Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Lead Research Debug Rows": {
+      "main": [
+        [
+          {
+            "node": "Append LeadSearchDebug Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append LeadSearchDebug Rows": {
+      "main": [
+        [
+          {
+            "node": "Build LeadCandidate Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LeadCandidate Rows": {
+      "main": [
+        [
+          {
+            "node": "Append LeadCandidates Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append LeadCandidates Rows": {
+      "main": [
+        [
+          {
+            "node": "Pass Web Lead Finder Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass Web Lead Finder Result": {
+      "main": [
+        [
+          {
+            "node": "Generate Clay Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Clay Payload": {
+      "main": [
+        [
+          {
+            "node": "IF Selected People For Clay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Selected People For Clay": {
+      "main": [
+        [
+          {
+            "node": "Send to Clay Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Clay Status + Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Clay Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Clay Status + Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Clay Status + Log": {
+      "main": [
+        [
+          {
+            "node": "Map Lead Research Worker Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Lead Research Worker Result": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status (Lead Research)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status (Lead Research)": {
+      "main": [
+        [
+          {
+            "node": "Append Clay Handoff Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Clay Handoff Log": {
+      "main": [
+        [
+          {
+            "node": "Respond Lead Research Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Lead Research Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Firecrawl Search": {
+      "ai_tool": [
+        [
+          {
+            "node": "Lead Research Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Research Output": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Lead Research Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 840
+  },
+  "active": false,
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

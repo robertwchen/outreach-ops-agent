@@ -1,0 +1,469 @@
+{
+  "id": "mvp9LinkedInManualActions",
+  "name": "MVP 9 - LinkedIn Manual Action Bank",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "linkedin_action_bank",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000001",
+      "name": "LinkedIn Action Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1300,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 9 - LinkedIn Manual Action Bank: parse { linkedin_action_id, action, notes }.\nconst input = $json.body ?? $json;\nconst action = String(input.action || \"get_next\").trim().toLowerCase();\nreturn [{\n  json: {\n    linkedin_action_id: String(input.linkedin_action_id || \"\").trim(),\n    action,\n    notes: String(input.notes || \"\").trim(),\n  },\n}];\n"
+      },
+      "id": "c9000000-0000-4000-8000-000000000002",
+      "name": "Extract LinkedIn Action Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "LinkedInActionBank",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000003",
+      "name": "Read LinkedInActionBank",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -900,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000004",
+      "name": "Read Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -700,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 9 - LinkedIn Manual Action Bank: get next or update manual tracking state.\nconst WORKFLOW_NAME = \"MVP 9 - LinkedIn Manual Action Bank\";\nconst nowIso = new Date().toISOString();\nconst inp = $(\"Extract LinkedIn Action Input\").first().json;\n\nconst lc = (v) => String(v ?? \"\").trim().toLowerCase();\nconst bool = (v) => v === true || lc(v) === \"true\";\nconst rows = (nodeName, requiredKey) =>\n  $(nodeName).all().map((i) => i.json).filter((r) => r && (!requiredKey || r[requiredKey]));\n\nfunction valueFrom(...vals) {\n  for (const v of vals) {\n    const s = String(v ?? \"\").trim();\n    if (s) return s;\n  }\n  return \"\";\n}\n\nfunction oldestFirst(a, b) {\n  const ta = Date.parse(a.created_at);\n  const tb = Date.parse(b.created_at);\n  const va = Number.isFinite(ta) ? ta : Infinity;\n  const vb = Number.isFinite(tb) ? tb : Infinity;\n  return va - vb;\n}\n\nfunction appendUnique(existing, value) {\n  const candidate = String(value || \"\").trim();\n  const parts = String(existing || \"\").split(/[,;\\n]/).map((s) => s.trim()).filter(Boolean);\n  if (candidate && !parts.map((s) => s.toLowerCase()).includes(candidate.toLowerCase())) parts.push(candidate);\n  return parts.join(\", \");\n}\n\nconst allowed = new Set([\"get_next\", \"mark_sent\", \"skip\", \"reset\"]);\nconst action = lc(inp.action || \"get_next\");\nconst requestedId = String(inp.linkedin_action_id || \"\").trim();\nconst notes = String(inp.notes || \"\").trim();\nconst actionRows = rows(\"Read LinkedInActionBank\", \"linkedin_action_id\");\nconst jobRows = rows(\"Read Jobs\", \"normalized_job_url\");\n\nlet row = null;\nif (action === \"get_next\") {\n  const pending = actionRows.filter((r) => lc(r.status) === \"ready_manual_send\" && !bool(r.manual_sent_checkbox));\n  pending.sort(oldestFirst);\n  row = pending[0] || null;\n} else if (requestedId) {\n  row = actionRows.find((r) => lc(r.linkedin_action_id) === lc(requestedId)) || null;\n}\n\nconst logs = [];\nfunction log(actionTaken, success = true, errorMessage = \"\", nextAction = \"\") {\n  logs.push({\n    timestamp: nowIso,\n    workflow_name: WORKFLOW_NAME,\n    job_url: row?.job_url || \"\",\n    normalized_job_url: row?.normalized_job_url || \"\",\n    action_taken: actionTaken,\n    success,\n    error_message: errorMessage,\n    next_required_manual_action: nextAction,\n  });\n}\n\nfunction invalid(outcome, errorMessage, nextAction) {\n  log(\"LinkedIn action error\", false, errorMessage, nextAction);\n  return [{\n    json: {\n      valid: false,\n      update_linkedin: false,\n      update_jobs: false,\n      response_code: 400,\n      logs,\n      response: { ok: false, outcome, error_message: errorMessage, next_required_manual_action: nextAction },\n    },\n  }];\n}\n\nif (!allowed.has(action)) {\n  return invalid(\"invalid_action\", \"action must be one of: get_next, mark_sent, skip, reset\", \"Send a valid action.\");\n}\nif (action !== \"get_next\" && !requestedId) {\n  return invalid(\"missing_linkedin_action_id\", action + \" requires linkedin_action_id\", \"Pass the linkedin_action_id from LinkedInActionBank.\");\n}\nif (action !== \"get_next\" && !row) {\n  return invalid(\"linkedin_action_not_found\", 'linkedin_action_id \"' + requestedId + '\" not found', \"Check LinkedInActionBank and retry.\");\n}\n\nif (action === \"get_next\") {\n  if (!row) {\n    log(\"LinkedIn next action returned: none pending\", true, \"\", \"No ready_manual_send LinkedIn actions are waiting.\");\n    return [{\n      json: {\n        valid: true,\n        update_linkedin: false,\n        update_jobs: false,\n        response_code: 200,\n        logs,\n        response: {\n          ok: true,\n          outcome: \"no_pending_linkedin_actions\",\n          next_required_manual_action: \"No pending LinkedIn notes. Approve more drafts or check LinkedInActionBank filters.\",\n        },\n      },\n    }];\n  }\n  log(\"LinkedIn next action returned for \" + row.linkedin_action_id, true, \"\", \"Open linkedin_url manually, click Connect manually, paste linkedin_note manually, then call mark_sent.\");\n  return [{\n    json: {\n      valid: true,\n      update_linkedin: false,\n      update_jobs: false,\n      response_code: 200,\n      logs,\n      response: {\n        ok: true,\n        outcome: \"next_linkedin_action\",\n        linkedin_action_id: row.linkedin_action_id,\n        company: row.company || \"\",\n        role_title: row.role_title || \"\",\n        contact_name: row.contact_name || \"\",\n        contact_title: row.contact_title || \"\",\n        linkedin_url: row.linkedin_url || \"\",\n        linkedin_note: row.linkedin_note || \"\",\n        next_required_manual_action: \"Open the LinkedIn URL yourself, send the connection note manually, then call mark_sent.\",\n      },\n    },\n  }];\n}\n\nconst linkedinUpdate = {\n  linkedin_action_id: row.linkedin_action_id,\n  job_url: row.job_url || \"\",\n  normalized_job_url: row.normalized_job_url || \"\",\n  contact_id: row.contact_id || \"\",\n  company: row.company || \"\",\n  role_title: row.role_title || \"\",\n  contact_name: row.contact_name || \"\",\n  contact_title: row.contact_title || \"\",\n  linkedin_url: row.linkedin_url || \"\",\n  linkedin_note: row.linkedin_note || \"\",\n  status: row.status || \"\",\n  manual_sent_checkbox: bool(row.manual_sent_checkbox),\n  created_at: row.created_at || nowIso,\n  sent_at: row.sent_at || \"\",\n  notes: notes || row.notes || \"\",\n};\n\nlet updateJobs = false;\nlet jobsUpdate = {\n  normalized_job_url: row.normalized_job_url || \"\",\n  linkedin_profiles_prepared: \"\",\n  linkedin_sent_checkbox: \"\",\n  status: \"\",\n};\n\nif (action === \"mark_sent\") {\n  linkedinUpdate.status = \"sent\";\n  linkedinUpdate.manual_sent_checkbox = true;\n  linkedinUpdate.sent_at = nowIso;\n  const job = jobRows.find((j) => lc(j.normalized_job_url) === lc(row.normalized_job_url)) || {};\n  const profileMarker = valueFrom(row.linkedin_url, row.contact_name);\n  updateJobs = true;\n  jobsUpdate.normalized_job_url = row.normalized_job_url || \"\";\n  jobsUpdate.linkedin_profiles_prepared = appendUnique(job.linkedin_profiles_prepared, profileMarker);\n  jobsUpdate.linkedin_sent_checkbox = true;\n  jobsUpdate.status = lc(job.status) === \"outreach_sent\" ? \"outreach_sent\" : \"linkedin_manual_sent\";\n  log(\"LinkedIn manual sent marked for \" + row.linkedin_action_id, true, \"\", \"No LinkedIn automation was used. This only records the user's manual send.\");\n} else if (action === \"skip\") {\n  linkedinUpdate.status = \"skipped\";\n  log(\"LinkedIn action skipped for \" + row.linkedin_action_id, true, \"\", \"Use reset if you want to put this action back into the manual queue.\");\n} else if (action === \"reset\") {\n  linkedinUpdate.status = \"ready_manual_send\";\n  linkedinUpdate.manual_sent_checkbox = false;\n  linkedinUpdate.sent_at = \"\";\n  log(\"LinkedIn action reset for \" + row.linkedin_action_id, true, \"\", \"This row is ready for manual sending again.\");\n}\n\nreturn [{\n  json: {\n    valid: true,\n    update_linkedin: true,\n    update_jobs: updateJobs,\n    linkedin_update: linkedinUpdate,\n    jobs_update: jobsUpdate,\n    response_code: 200,\n    logs,\n    response: {\n      ok: true,\n      outcome: action,\n      linkedin_action_id: row.linkedin_action_id,\n      status: linkedinUpdate.status,\n      manual_sent_checkbox: linkedinUpdate.manual_sent_checkbox,\n      sent_at: linkedinUpdate.sent_at,\n      jobs_status: jobsUpdate.status,\n      next_required_manual_action:\n        action === \"mark_sent\"\n          ? \"Confirm Jobs linkedin_sent_checkbox and LinkedInActionBank status.\"\n          : action === \"skip\"\n            ? \"No LinkedIn send was recorded.\"\n            : \"The LinkedIn action is back in ready_manual_send.\",\n    },\n  },\n}];\n"
+      },
+      "id": "c9000000-0000-4000-8000-000000000005",
+      "name": "Build LinkedIn Action Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c9000000-0000-4000-8000-000000000006-c1",
+              "leftValue": "={{ $('Build LinkedIn Action Decision').first().json.update_linkedin }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000006",
+      "name": "IF Update LinkedIn Row",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "LinkedInActionBank",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "linkedin_action_id": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.linkedin_action_id }}",
+            "job_url": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.job_url }}",
+            "normalized_job_url": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.normalized_job_url }}",
+            "contact_id": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.contact_id }}",
+            "company": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.company }}",
+            "role_title": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.role_title }}",
+            "contact_name": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.contact_name }}",
+            "contact_title": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.contact_title }}",
+            "linkedin_url": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.linkedin_url }}",
+            "linkedin_note": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.linkedin_note }}",
+            "status": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.status }}",
+            "manual_sent_checkbox": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.manual_sent_checkbox }}",
+            "created_at": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.created_at }}",
+            "sent_at": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.sent_at }}",
+            "notes": "={{ $('Build LinkedIn Action Decision').first().json.linkedin_update.notes }}"
+          },
+          "matchingColumns": [
+            "linkedin_action_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000007",
+      "name": "Update LinkedInActionBank Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -100,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c9000000-0000-4000-8000-000000000008-c1",
+              "leftValue": "={{ $('Build LinkedIn Action Decision').first().json.update_jobs }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000008",
+      "name": "IF Update Jobs",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Build LinkedIn Action Decision').first().json.jobs_update.normalized_job_url }}",
+            "linkedin_profiles_prepared": "={{ $('Build LinkedIn Action Decision').first().json.jobs_update.linkedin_profiles_prepared }}",
+            "linkedin_sent_checkbox": "={{ $('Build LinkedIn Action Decision').first().json.jobs_update.linkedin_sent_checkbox }}",
+            "status": "={{ $('Build LinkedIn Action Decision').first().json.jobs_update.status }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-000000000009",
+      "name": "Update Jobs LinkedIn Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        300,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 9 - emit one log row per decision.\nconst decision = $(\"Build LinkedIn Action Decision\").first().json;\nreturn (decision.logs || []).map((row) => ({ json: row }));\n"
+      },
+      "id": "c9000000-0000-4000-8000-00000000000a",
+      "name": "Build Logs Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "action_taken": "={{ $json.action_taken }}",
+            "success": "={{ $json.success }}",
+            "error_message": "={{ $json.error_message }}",
+            "next_required_manual_action": "={{ $json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c9000000-0000-4000-8000-00000000000b",
+      "name": "Append Logs Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Build LinkedIn Action Decision').first().json.response }}",
+        "options": {
+          "responseCode": "={{ $('Build LinkedIn Action Decision').first().json.response_code }}"
+        }
+      },
+      "id": "c9000000-0000-4000-8000-00000000000c",
+      "name": "Respond LinkedIn Action",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        900,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "LinkedIn Action Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract LinkedIn Action Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract LinkedIn Action Input": {
+      "main": [
+        [
+          {
+            "node": "Read LinkedInActionBank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read LinkedInActionBank": {
+      "main": [
+        [
+          {
+            "node": "Read Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Jobs": {
+      "main": [
+        [
+          {
+            "node": "Build LinkedIn Action Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LinkedIn Action Decision": {
+      "main": [
+        [
+          {
+            "node": "IF Update LinkedIn Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Update LinkedIn Row": {
+      "main": [
+        [
+          {
+            "node": "Update LinkedInActionBank Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Update Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update LinkedInActionBank Row": {
+      "main": [
+        [
+          {
+            "node": "IF Update Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Update Jobs": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs LinkedIn Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs LinkedIn Status": {
+      "main": [
+        [
+          {
+            "node": "Build Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Append Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Respond LinkedIn Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  },
+  "versionId": null,
+  "triggerCount": 0,
+  "tags": [
+    "public-template"
+  ]
+}

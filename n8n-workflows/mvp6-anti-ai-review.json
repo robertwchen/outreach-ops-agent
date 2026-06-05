@@ -1,0 +1,1184 @@
+{
+  "id": "mvp6AntiAIReview",
+  "name": "MVP 6 - Anti-AI Review",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "review_draft",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000001",
+      "name": "Review Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review\n// Parses the trigger body: { draft_id, force_review }. Runs once.\n\nconst input = $json.body ?? $json;\n\nconst draft_id = String(input.draft_id || \"\").trim();\nconst force_review =\n  input.force_review === true ||\n  String(input.force_review).trim().toLowerCase() === \"true\";\n\nreturn [{ json: { draft_id, force_review } }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000002",
+      "name": "Extract Review Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 Anti-AI Review: public-safe reference config.\n// Replace this node with your own local voice references after importing the workflow.\nconst voice = `# Demo Outreach Voice\n\n- Direct, specific, and practical.\n- Use short paragraphs.\n- Start from the real reason the role stood out.\n- Use concrete evidence.\n- Avoid hype and generic polish.\n- Keep LinkedIn manual.`.trim();\n\nconst priorColdEmails = `# Fake Cold Email References\n\nSubject: quick question about software engineer role at Acme Robotics\n\nHi Jordan,\n\nI came across the software engineer role at Acme Robotics and wanted to reach out because the product sits close to sensors, hardware, and real customer workflows.\n\nI have been building automation systems that connect scraping, AI research, spreadsheets, and approval queues into one workflow. That made this role stand out to me because it looks close to the kind of practical engineering I enjoy.\n\nI would be super grateful for a quick convo or happy to be pointed to whoever handles hiring for this role.\n\nSincerely,\nDemo User\nportfolio.example.com`.trim();\n\nconst priorLinkedinNotes = `# Fake LinkedIn Note References\n\nHi Jordan, I saw the software engineer role at Acme Robotics and wanted to connect. I like roles where software touches real operations, not only dashboards. I would be glad to learn more.`.trim();\n\nconst projectBlurbs = {\n  automation_pipeline: \"I built an outreach operations pipeline with n8n, Google Sheets, Clay, Gmail, and an AI lead research worker. The useful part was keeping each handoff explicit and approval-gated.\",\n  full_stack_project: \"I built a full-stack operations tool where rows, approvals, external callbacks, and scheduled actions had to stay in sync.\",\n  hardware_interest: \"I am interested in roles where software connects to hardware, sensors, field workflows, or physical systems.\",\n  founder_motivation: \"I like roles that put me close to customers, product gaps, technical fixes, onboarding, and the practical details of how products get adopted.\"\n};\n\nconst signature = {\n  signoff: \"Sincerely,\",\n  name: \"Demo User\",\n  site: \"portfolio.example.com\"\n};\n\nreturn [{ json: { voice, prior_cold_emails: priorColdEmails, prior_linkedin_notes: priorLinkedinNotes, project_blurbs: projectBlurbs, signature } }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000003",
+      "name": "Reference Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000004",
+      "name": "Read All Drafts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -1000,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Select Draft\n// Picks the Drafts row to review and checks duplicate-review prevention.\n// Outcome: review | skip_already_reviewed | skip_not_found | skip_no_drafts.\n// (review_lib.js is prepended at build time -> lc/num available.) Runs once.\n\nconst inp = $(\"Extract Review Input\").first().json;\nconst reqDraftId = String(inp.draft_id || \"\").trim();\nconst forceReview = inp.force_review === true;\n\nconst draftRows = $(\"Read All Drafts\").all().map((i) => i.json).filter((r) => r && r.draft_id);\n\nconst WORKFLOW_NAME = \"MVP 6 - Anti-AI Review\";\nconst nowIso = new Date().toISOString();\n\nfunction skip(outcome, action, draftId, normUrl, jobUrl, nextAction) {\n  return [{ json: {\n    should_review: false,\n    outcome,\n    draft_id: draftId || \"\",\n    normalized_job_url: normUrl || \"\",\n    timestamp: nowIso,\n    workflow_name: WORKFLOW_NAME,\n    job_url: jobUrl || \"\",\n    action_taken: action,\n    success: true,\n    error_message: \"\",\n    next_required_manual_action: nextAction || \"\",\n  } }];\n}\n\n// --- pick the draft ---\nlet draft = null;\nif (reqDraftId) {\n  draft = draftRows.find((d) => lc(d.draft_id) === lc(reqDraftId)) || null;\n  if (!draft) {\n    return skip(\"skip_not_found\",\n      `Anti-AI review skipped: draft_id \"${reqDraftId}\" not found in Drafts`,\n      reqDraftId, \"\", \"\", \"Check the draft_id, or leave it blank to review the oldest drafted row.\");\n  }\n} else {\n  const drafted = draftRows.filter((d) => lc(d.status) === \"drafted\");\n  if (!drafted.length) {\n    return skip(\"skip_no_drafts\",\n      \"Anti-AI review skipped: no Drafts rows with status=drafted\",\n      \"\", \"\", \"\", \"Run MVP 5 to generate a draft first, or pass a draft_id with force_review=true.\");\n  }\n  drafted.sort((a, b) => {\n    const ta = Date.parse(a.created_at); const tb = Date.parse(b.created_at);\n    const va = Number.isFinite(ta) ? ta : Infinity;\n    const vb = Number.isFinite(tb) ? tb : Infinity;\n    return va - vb; // oldest first\n  });\n  draft = drafted[0];\n}\n\n// --- duplicate-review prevention ---\nif (lc(draft.status) === \"ready_for_approval\" && !forceReview) {\n  return skip(\"skip_already_reviewed\",\n    `Anti-AI review skipped: draft ${draft.draft_id} already status=ready_for_approval (force_review=false)`,\n    draft.draft_id, draft.normalized_job_url, draft.job_url,\n    \"Pass force_review=true to re-review this draft.\");\n}\n\n// --- proceed to review ---\nreturn [{ json: {\n  should_review: true,\n  outcome: \"review\",\n  // identity / preserved fields from the existing Drafts row\n  draft_id: draft.draft_id,\n  job_url: draft.job_url || \"\",\n  normalized_job_url: draft.normalized_job_url || \"\",\n  contact_id: draft.contact_id || \"\",\n  company: draft.company || \"\",\n  role_title: draft.role_title || \"\",\n  contact_name: draft.contact_name || \"\",\n  contact_title: draft.contact_title || \"\",\n  email_subject: String(draft.email_subject || \"\"),\n  email_body: String(draft.email_body || \"\"),\n  linkedin_note: String(draft.linkedin_note || \"\"),\n  status: draft.status || \"drafted\",\n  approved_by_user: draft.approved_by_user === true || lc(draft.approved_by_user) === \"true\",\n  user_revision_notes: String(draft.user_revision_notes || \"\"),\n  base_revision_count: num(draft.revision_count),\n  created_at: draft.created_at || nowIso,\n  is_force_review: forceReview,\n  // log fields (started)\n  timestamp: nowIso,\n  workflow_name: WORKFLOW_NAME,\n  action_taken: `Anti-AI review started for draft ${draft.draft_id} (${draft.company || draft.normalized_job_url})`,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: \"\",\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000005",
+      "name": "Select Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "IF Should Review-c1",
+              "leftValue": "={{ $json.should_review }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000006",
+      "name": "IF Should Review",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Select Draft').first().json.timestamp }}",
+            "workflow_name": "={{ $('Select Draft').first().json.workflow_name }}",
+            "job_url": "={{ $('Select Draft').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Select Draft').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Select Draft').first().json.action_taken }}",
+            "success": "={{ $('Select Draft').first().json.success }}",
+            "error_message": "={{ $('Select Draft').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Select Draft').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000007",
+      "name": "Append Logs (skip)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, outcome: $('Select Draft').first().json.outcome, draft_id: $('Select Draft').first().json.draft_id, action: $('Select Draft').first().json.action_taken } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c6000000-0000-4000-8000-000000000008",
+      "name": "Respond (skip)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Select Draft').first().json.timestamp }}",
+            "workflow_name": "={{ $('Select Draft').first().json.workflow_name }}",
+            "job_url": "={{ $('Select Draft').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Select Draft').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Select Draft').first().json.action_taken }}",
+            "success": "={{ $('Select Draft').first().json.success }}",
+            "error_message": "={{ $('Select Draft').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Select Draft').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000009",
+      "name": "Append Logs (started)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -400,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "normalized_job_url",
+              "lookupValue": "={{ $('Select Draft').first().json.normalized_job_url }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnFirstMatch"
+        }
+      },
+      "id": "c6000000-0000-4000-8000-00000000000a",
+      "name": "Lookup Jobs Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -200,
+        -120
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "contact_id",
+              "lookupValue": "={{ $('Select Draft').first().json.contact_id }}"
+            }
+          ]
+        },
+        "combineFilters": "AND",
+        "options": {
+          "returnAllMatches": "returnFirstMatch"
+        }
+      },
+      "id": "c6000000-0000-4000-8000-00000000000b",
+      "name": "Lookup Contact Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        0,
+        -120
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Build Context + first Score prompt\n// Joins the selected draft with its Jobs row and Contacts row, assembles the\n// review context, and builds the scoring prompt for the ORIGINAL draft.\n// (review_lib.js prepended -> buildScorePrompt/lc available.) Runs once.\n\nconst sd = $(\"Select Draft\").first().json;\nconst ref = $(\"Reference Config\").first().json;\n\nconst jobRows = $(\"Lookup Jobs Row\").all().map((i) => i.json).filter((r) => r && r.normalized_job_url);\nconst contactRows = $(\"Lookup Contact Row\").all().map((i) => i.json).filter((r) => r && r.contact_id);\n\nconst job = jobRows.find((r) => lc(r.normalized_job_url) === lc(sd.normalized_job_url)) || jobRows[0] || {};\nconst contact = contactRows.find((c) => lc(c.contact_id) === lc(sd.contact_id)) || contactRows[0] || {};\n\nconst ctx = {\n  draft_id: sd.draft_id,\n  job_url: sd.job_url || job.job_url || \"\",\n  normalized_job_url: sd.normalized_job_url,\n  contact_id: sd.contact_id,\n  company: job.company || sd.company || \"\",\n  role_title: job.role_title || sd.role_title || \"\",\n  role_type: lc(job.role_type) || \"unknown\",\n  outreach_angle: job.outreach_angle || \"\",\n  requirements: job.requirements || \"\",\n  keywords: job.keywords || \"\",\n  location: job.location || \"\",\n  contact_name: sd.contact_name || contact.full_name ||\n    [contact.first_name, contact.last_name].filter(Boolean).join(\" \") || \"\",\n  contact_title: sd.contact_title || contact.title || \"\",\n  why_this_person: contact.why_this_person || \"\",\n};\n\nconst draft = {\n  email_subject: String(sd.email_subject || \"\"),\n  email_body: String(sd.email_body || \"\"),\n  linkedin_note: String(sd.linkedin_note || \"\"),\n};\n\nconst prompt = buildScorePrompt(draft, ctx);\n\nreturn [{ json: {\n  ...ctx,\n  // preserved Drafts fields (so Finalize can rewrite the full row)\n  created_at: sd.created_at,\n  approved_by_user: sd.approved_by_user === true,\n  user_revision_notes: String(sd.user_revision_notes || \"\"),\n  base_revision_count: num(sd.base_revision_count),\n  run_revisions: 0,\n  // current best draft = the original\n  current_email_subject: draft.email_subject,\n  current_email_body: draft.email_body,\n  current_linkedin_note: draft.linkedin_note,\n  // prompt for Score #1\n  system_prompt: prompt.system,\n  user_prompt: prompt.user,\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-00000000000c",
+      "name": "Build Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c6000000-0000-4000-8000-00000000000d",
+      "name": "Score #1",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        400,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Decide (TEMPLATE)\n// scripts/build_mvp6.js clones this per stage, replacing the __PLACEHOLDER__ node\n// names so the logic stays in one place. Parses the score LLM output, decides\n// whether the current draft needs revision, and (if so) builds the revision prompt.\n// (review_lib.js prepended -> clamp10/num/evaluateDraft/buildRevisionPrompt/getLlmJson.)\n\nconst cur = $(\"Build Context\").first().json;\nconst scoreRaw = $(\"Score #1\").first().json;\nconst ref = $(\"Reference Config\").first().json;\nconst ctx = $(\"Build Context\").first().json;\nconst isFinal = false;\n\nconst parsed = getLlmJson(scoreRaw);\nif (!parsed || typeof parsed !== \"object\") {\n  throw new Error(\"Review LLM did not return valid JSON scores. Raw: \" + JSON.stringify(scoreRaw).slice(0, 500));\n}\n\nconst scores = {\n  too_ai_score: clamp10(parsed.too_ai_score),\n  too_long_score: clamp10(parsed.too_long_score),\n  generic_score: clamp10(parsed.generic_score),\n  specificity_score: clamp10(parsed.specificity_score),\n};\n\nconst draft = {\n  email_subject: String(cur.current_email_subject || \"\"),\n  email_body: String(cur.current_email_body || \"\"),\n  linkedin_note: String(cur.current_linkedin_note || \"\"),\n};\n\nconst runRevisions = num(cur.run_revisions);\nconst evalResult = evaluateDraft(draft, scores, ctx);\nconst capReached = runRevisions >= REVIEW_CONFIG.MAX_REVISION_LOOPS;\nconst needsRevision = !isFinal && !capReached && evalResult.needs_revision;\n\nconst llmNotes = Array.isArray(parsed.revision_notes) ? parsed.revision_notes.map(String).filter(Boolean) : [];\nconst reasons = evalResult.reasons.concat(llmNotes);\n\nlet revPrompt = { system: \"\", user: \"\" };\nif (needsRevision) revPrompt = buildRevisionPrompt(draft, scores, reasons, ctx, ref);\n\nconst storedRevisionCount = num(ctx.base_revision_count) + runRevisions;\nconst nowIso = new Date().toISOString();\n\nreturn [{ json: {\n  // canonical \"best draft so far\" -> Finalize, plus revision prompt -> next Revise\n  final_email_subject: draft.email_subject,\n  final_email_body: draft.email_body,\n  final_linkedin_note: draft.linkedin_note,\n  too_ai_score: scores.too_ai_score,\n  too_long_score: scores.too_long_score,\n  generic_score: scores.generic_score,\n  specificity_score: scores.specificity_score,\n  revision_count: storedRevisionCount,\n  run_revisions: runRevisions,\n  needs_revision: needsRevision,\n  revision_reasons: reasons,\n  approve_or_revise: needsRevision ? \"revise\" : \"approve\",\n  email_words: evalResult.email_words,\n  linkedin_chars: evalResult.linkedin_chars,\n  // revision prompt for the next Revise LLM (blank unless needs_revision)\n  system_prompt: revPrompt.system,\n  user_prompt: revPrompt.user,\n  // context passthrough\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  contact_id: ctx.contact_id,\n  company: ctx.company,\n  role_title: ctx.role_title,\n  contact_name: ctx.contact_name,\n  contact_title: ctx.contact_title,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  timestamp: nowIso,\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-00000000000e",
+      "name": "Decide #1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "IF Needs Revision #1-c1",
+              "leftValue": "={{ $json.needs_revision }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-00000000000f",
+      "name": "IF Needs Revision #1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.5
+        }
+      },
+      "id": "c6000000-0000-4000-8000-000000000010",
+      "name": "Revise #1",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        1000,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Apply Revision (TEMPLATE)\n// scripts/build_mvp6.js clones this per revision stage, replacing Revise #1\n// and 1. Parses the revision LLM output into the new current draft and\n// builds the scoring prompt for re-scoring it.\n// (review_lib.js prepended -> buildScorePrompt/getLlmJson available.)\n\nconst reviseRaw = $(\"Revise #1\").first().json;\nconst ctx = $(\"Build Context\").first().json;\nconst stage = 1;\n\nconst parsed = getLlmJson(reviseRaw);\nif (!parsed || typeof parsed !== \"object\") {\n  throw new Error(\"Revision LLM did not return valid JSON. Raw: \" + JSON.stringify(reviseRaw).slice(0, 500));\n}\nfor (const key of [\"email_subject\", \"email_body\", \"linkedin_note\"]) {\n  if (!Object.prototype.hasOwnProperty.call(parsed, key)) {\n    throw new Error(`Revision LLM JSON missing ${key}. Raw: ${JSON.stringify(reviseRaw).slice(0, 500)}`);\n  }\n}\n\nconst draft = {\n  email_subject: String(parsed.email_subject || \"\"),\n  email_body: String(parsed.email_body || \"\"),\n  linkedin_note: String(parsed.linkedin_note || \"\"),\n};\n\nconst prompt = buildScorePrompt(draft, ctx);\nconst nowIso = new Date().toISOString();\n\nreturn [{ json: {\n  current_email_subject: draft.email_subject,\n  current_email_body: draft.email_body,\n  current_linkedin_note: draft.linkedin_note,\n  run_revisions: stage,\n  // score prompt for the next Score LLM\n  system_prompt: prompt.system,\n  user_prompt: prompt.user,\n  // log fields (revised draft)\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  timestamp: nowIso,\n  action_taken: `Anti-AI review revised draft ${ctx.draft_id} (revision ${stage})`,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: \"\",\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000011",
+      "name": "Apply Revision #1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Apply Revision #1').first().json.timestamp }}",
+            "workflow_name": "={{ $('Apply Revision #1').first().json.workflow_name }}",
+            "job_url": "={{ $('Apply Revision #1').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Apply Revision #1').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Apply Revision #1').first().json.action_taken }}",
+            "success": "={{ $('Apply Revision #1').first().json.success }}",
+            "error_message": "={{ $('Apply Revision #1').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Apply Revision #1').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000012",
+      "name": "Append Logs (revised 1)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1200,
+        -440
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c6000000-0000-4000-8000-000000000013",
+      "name": "Score #2",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        1400,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Decide (TEMPLATE)\n// scripts/build_mvp6.js clones this per stage, replacing the __PLACEHOLDER__ node\n// names so the logic stays in one place. Parses the score LLM output, decides\n// whether the current draft needs revision, and (if so) builds the revision prompt.\n// (review_lib.js prepended -> clamp10/num/evaluateDraft/buildRevisionPrompt/getLlmJson.)\n\nconst cur = $(\"Apply Revision #1\").first().json;\nconst scoreRaw = $(\"Score #2\").first().json;\nconst ref = $(\"Reference Config\").first().json;\nconst ctx = $(\"Build Context\").first().json;\nconst isFinal = false;\n\nconst parsed = getLlmJson(scoreRaw);\nif (!parsed || typeof parsed !== \"object\") {\n  throw new Error(\"Review LLM did not return valid JSON scores. Raw: \" + JSON.stringify(scoreRaw).slice(0, 500));\n}\n\nconst scores = {\n  too_ai_score: clamp10(parsed.too_ai_score),\n  too_long_score: clamp10(parsed.too_long_score),\n  generic_score: clamp10(parsed.generic_score),\n  specificity_score: clamp10(parsed.specificity_score),\n};\n\nconst draft = {\n  email_subject: String(cur.current_email_subject || \"\"),\n  email_body: String(cur.current_email_body || \"\"),\n  linkedin_note: String(cur.current_linkedin_note || \"\"),\n};\n\nconst runRevisions = num(cur.run_revisions);\nconst evalResult = evaluateDraft(draft, scores, ctx);\nconst capReached = runRevisions >= REVIEW_CONFIG.MAX_REVISION_LOOPS;\nconst needsRevision = !isFinal && !capReached && evalResult.needs_revision;\n\nconst llmNotes = Array.isArray(parsed.revision_notes) ? parsed.revision_notes.map(String).filter(Boolean) : [];\nconst reasons = evalResult.reasons.concat(llmNotes);\n\nlet revPrompt = { system: \"\", user: \"\" };\nif (needsRevision) revPrompt = buildRevisionPrompt(draft, scores, reasons, ctx, ref);\n\nconst storedRevisionCount = num(ctx.base_revision_count) + runRevisions;\nconst nowIso = new Date().toISOString();\n\nreturn [{ json: {\n  // canonical \"best draft so far\" -> Finalize, plus revision prompt -> next Revise\n  final_email_subject: draft.email_subject,\n  final_email_body: draft.email_body,\n  final_linkedin_note: draft.linkedin_note,\n  too_ai_score: scores.too_ai_score,\n  too_long_score: scores.too_long_score,\n  generic_score: scores.generic_score,\n  specificity_score: scores.specificity_score,\n  revision_count: storedRevisionCount,\n  run_revisions: runRevisions,\n  needs_revision: needsRevision,\n  revision_reasons: reasons,\n  approve_or_revise: needsRevision ? \"revise\" : \"approve\",\n  email_words: evalResult.email_words,\n  linkedin_chars: evalResult.linkedin_chars,\n  // revision prompt for the next Revise LLM (blank unless needs_revision)\n  system_prompt: revPrompt.system,\n  user_prompt: revPrompt.user,\n  // context passthrough\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  contact_id: ctx.contact_id,\n  company: ctx.company,\n  role_title: ctx.role_title,\n  contact_name: ctx.contact_name,\n  contact_title: ctx.contact_title,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  timestamp: nowIso,\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000014",
+      "name": "Decide #2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "IF Needs Revision #2-c1",
+              "leftValue": "={{ $json.needs_revision }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000015",
+      "name": "IF Needs Revision #2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.5
+        }
+      },
+      "id": "c6000000-0000-4000-8000-000000000016",
+      "name": "Revise #2",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        2000,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Apply Revision (TEMPLATE)\n// scripts/build_mvp6.js clones this per revision stage, replacing Revise #2\n// and 2. Parses the revision LLM output into the new current draft and\n// builds the scoring prompt for re-scoring it.\n// (review_lib.js prepended -> buildScorePrompt/getLlmJson available.)\n\nconst reviseRaw = $(\"Revise #2\").first().json;\nconst ctx = $(\"Build Context\").first().json;\nconst stage = 2;\n\nconst parsed = getLlmJson(reviseRaw);\nif (!parsed || typeof parsed !== \"object\") {\n  throw new Error(\"Revision LLM did not return valid JSON. Raw: \" + JSON.stringify(reviseRaw).slice(0, 500));\n}\nfor (const key of [\"email_subject\", \"email_body\", \"linkedin_note\"]) {\n  if (!Object.prototype.hasOwnProperty.call(parsed, key)) {\n    throw new Error(`Revision LLM JSON missing ${key}. Raw: ${JSON.stringify(reviseRaw).slice(0, 500)}`);\n  }\n}\n\nconst draft = {\n  email_subject: String(parsed.email_subject || \"\"),\n  email_body: String(parsed.email_body || \"\"),\n  linkedin_note: String(parsed.linkedin_note || \"\"),\n};\n\nconst prompt = buildScorePrompt(draft, ctx);\nconst nowIso = new Date().toISOString();\n\nreturn [{ json: {\n  current_email_subject: draft.email_subject,\n  current_email_body: draft.email_body,\n  current_linkedin_note: draft.linkedin_note,\n  run_revisions: stage,\n  // score prompt for the next Score LLM\n  system_prompt: prompt.system,\n  user_prompt: prompt.user,\n  // log fields (revised draft)\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  timestamp: nowIso,\n  action_taken: `Anti-AI review revised draft ${ctx.draft_id} (revision ${stage})`,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: \"\",\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-000000000017",
+      "name": "Apply Revision #2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Apply Revision #2').first().json.timestamp }}",
+            "workflow_name": "={{ $('Apply Revision #2').first().json.workflow_name }}",
+            "job_url": "={{ $('Apply Revision #2').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Apply Revision #2').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Apply Revision #2').first().json.action_taken }}",
+            "success": "={{ $('Apply Revision #2').first().json.success }}",
+            "error_message": "={{ $('Apply Revision #2').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Apply Revision #2').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-000000000018",
+      "name": "Append Logs (revised 2)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2200,
+        -580
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4.1-mini",
+          "cachedResultName": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.system_prompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.user_prompt }}"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c6000000-0000-4000-8000-000000000019",
+      "name": "Score #3",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.7,
+      "position": [
+        2400,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Decide (TEMPLATE)\n// scripts/build_mvp6.js clones this per stage, replacing the __PLACEHOLDER__ node\n// names so the logic stays in one place. Parses the score LLM output, decides\n// whether the current draft needs revision, and (if so) builds the revision prompt.\n// (review_lib.js prepended -> clamp10/num/evaluateDraft/buildRevisionPrompt/getLlmJson.)\n\nconst cur = $(\"Apply Revision #2\").first().json;\nconst scoreRaw = $(\"Score #3\").first().json;\nconst ref = $(\"Reference Config\").first().json;\nconst ctx = $(\"Build Context\").first().json;\nconst isFinal = true;\n\nconst parsed = getLlmJson(scoreRaw);\nif (!parsed || typeof parsed !== \"object\") {\n  throw new Error(\"Review LLM did not return valid JSON scores. Raw: \" + JSON.stringify(scoreRaw).slice(0, 500));\n}\n\nconst scores = {\n  too_ai_score: clamp10(parsed.too_ai_score),\n  too_long_score: clamp10(parsed.too_long_score),\n  generic_score: clamp10(parsed.generic_score),\n  specificity_score: clamp10(parsed.specificity_score),\n};\n\nconst draft = {\n  email_subject: String(cur.current_email_subject || \"\"),\n  email_body: String(cur.current_email_body || \"\"),\n  linkedin_note: String(cur.current_linkedin_note || \"\"),\n};\n\nconst runRevisions = num(cur.run_revisions);\nconst evalResult = evaluateDraft(draft, scores, ctx);\nconst capReached = runRevisions >= REVIEW_CONFIG.MAX_REVISION_LOOPS;\nconst needsRevision = !isFinal && !capReached && evalResult.needs_revision;\n\nconst llmNotes = Array.isArray(parsed.revision_notes) ? parsed.revision_notes.map(String).filter(Boolean) : [];\nconst reasons = evalResult.reasons.concat(llmNotes);\n\nlet revPrompt = { system: \"\", user: \"\" };\nif (needsRevision) revPrompt = buildRevisionPrompt(draft, scores, reasons, ctx, ref);\n\nconst storedRevisionCount = num(ctx.base_revision_count) + runRevisions;\nconst nowIso = new Date().toISOString();\n\nreturn [{ json: {\n  // canonical \"best draft so far\" -> Finalize, plus revision prompt -> next Revise\n  final_email_subject: draft.email_subject,\n  final_email_body: draft.email_body,\n  final_linkedin_note: draft.linkedin_note,\n  too_ai_score: scores.too_ai_score,\n  too_long_score: scores.too_long_score,\n  generic_score: scores.generic_score,\n  specificity_score: scores.specificity_score,\n  revision_count: storedRevisionCount,\n  run_revisions: runRevisions,\n  needs_revision: needsRevision,\n  revision_reasons: reasons,\n  approve_or_revise: needsRevision ? \"revise\" : \"approve\",\n  email_words: evalResult.email_words,\n  linkedin_chars: evalResult.linkedin_chars,\n  // revision prompt for the next Revise LLM (blank unless needs_revision)\n  system_prompt: revPrompt.system,\n  user_prompt: revPrompt.user,\n  // context passthrough\n  draft_id: ctx.draft_id,\n  job_url: ctx.job_url,\n  normalized_job_url: ctx.normalized_job_url,\n  contact_id: ctx.contact_id,\n  company: ctx.company,\n  role_title: ctx.role_title,\n  contact_name: ctx.contact_name,\n  contact_title: ctx.contact_title,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  timestamp: nowIso,\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-00000000001a",
+      "name": "Decide #3",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MVP 6 — Anti-AI Review: shared pure helpers.\n// This file is PREPENDED (by scripts/build_mvp6.js) to every Code node that needs it,\n// so all the review logic lives in one place. No n8n globals are referenced here.\n//\n// ============================================================================\n// TUNE HERE — thresholds & banned phrases. Edit these to change review behavior.\n// Because this block is copied into several Code nodes at build time, after editing\n// re-run `node scripts/build_mvp6.js` to propagate the change to the workflow JSON.\n// (Or edit the same TUNE block inside each Code node directly in the n8n UI.)\n// ============================================================================\nconst REVIEW_CONFIG = {\n  MAX_REVISION_LOOPS: 2,          // hard cap on revision regenerations per run\n  EMAIL_MAX_WORDS: 150,           // email_body over this -> revise\n  EMAIL_MIN_WORDS: 120,           // target floor for revisions\n  LINKEDIN_MAX_CHARS: 300,        // linkedin_note over this -> revise\n  TOO_AI_REVISE_OVER: 4,          // too_ai_score strictly greater -> revise\n  GENERIC_REVISE_OVER: 4,         // generic_score strictly greater -> revise\n  SPECIFICITY_MIN_OK: 4,          // specificity at/below this + no company/role mention => \"no concrete reason\"\n};\n\nconst BANNED_PHRASES = [\n  \"i am excited to apply\",\n  \"aligns perfectly\",\n  \"aligns with my background\",\n  \"passionate about leveraging\",\n  \"i would love to connect and learn more about your journey\",\n  \"innovative solutions\",\n  \"innovative work\",\n  \"cutting-edge technology\",\n  \"dynamic team\",\n  \"unique opportunity\",\n  \"strong fit for my background\",\n  \"strong fit\",\n  \"excited to apply\",\n  \"would love to connect\",\n  \"would love to learn more\",\n  \"i'd love to learn more\",\n  \"id love to learn more\",\n  \"connect and learn\",\n  \"i'd like to connect and learn about next steps\",\n  \"id like to connect and learn about next steps\",\n  \"connect and learn about next steps\",\n  \"learn about next steps\",\n  \"advice on next steps\",\n  \"next steps\",\n  \"best way to proceed\",\n  \"advice on the best way to proceed\",\n  \"would appreciate any advice\",\n  \"appreciate any advice on\",\n  \"learn more about your journey\",\n];\n\n// the user's signature is fixed. Strip any model-generated signoff/signature/test\n// text and re-append the exact block once. Idempotent — safe to call repeatedly.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nfunction lc(v) {\n  return String(v == null ? \"\" : v)\n    .replace(/[’‘]/g, \"'\")\n    .replace(/[“”]/g, '\"')\n    .trim()\n    .toLowerCase();\n}\nfunction num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }\nfunction clamp10(v) { const n = num(v); return Math.max(0, Math.min(10, n)); }\nfunction wordCount(text) { const t = String(text || \"\").trim(); return t ? t.split(/\\s+/).length : 0; }\nfunction charCount(text) { return String(text || \"\").length; }\n\nfunction findBannedPhrases(...texts) {\n  const hay = texts.map(lc).join(\"  \");\n  return BANNED_PHRASES.filter((p) => hay.includes(p));\n}\n\n// crude \"is this draft specific to this company/role\" check\nfunction mentionsCompanyOrRole(emailBody, linkedinNote, company, roleTitle) {\n  const hay = (lc(emailBody) + \" \" + lc(linkedinNote));\n  const c = lc(company);\n  const r = lc(roleTitle);\n  const companyHit = c && c.length >= 3 && hay.includes(c);\n  // match any meaningful role word (>=4 chars) from the role title\n  const roleHit = r\n    ? r.split(/[^a-z0-9]+/).filter((w) => w.length >= 4).some((w) => hay.includes(w))\n    : false;\n  return Boolean(companyHit || roleHit);\n}\n\n// Decide whether the current draft needs revision and why.\n// scores: { too_ai_score, too_long_score, generic_score, specificity_score }\nfunction evaluateDraft(draft, scores, ctx) {\n  const reasons = [];\n  const emailWords = wordCount(draft.email_body);\n  const liChars = charCount(draft.linkedin_note);\n  const banned = findBannedPhrases(draft.email_subject, draft.email_body, draft.linkedin_note);\n  const hasConcrete = mentionsCompanyOrRole(draft.email_body, draft.linkedin_note, ctx.company, ctx.role_title);\n\n  if (clamp10(scores.too_ai_score) > REVIEW_CONFIG.TOO_AI_REVISE_OVER) {\n    reasons.push(`too_ai_score ${clamp10(scores.too_ai_score)} > ${REVIEW_CONFIG.TOO_AI_REVISE_OVER} (sounds AI/robotic)`);\n  }\n  if (clamp10(scores.generic_score) > REVIEW_CONFIG.GENERIC_REVISE_OVER) {\n    reasons.push(`generic_score ${clamp10(scores.generic_score)} > ${REVIEW_CONFIG.GENERIC_REVISE_OVER} (too generic)`);\n  }\n  if (emailWords > REVIEW_CONFIG.EMAIL_MAX_WORDS) {\n    reasons.push(`email_body ${emailWords} words > ${REVIEW_CONFIG.EMAIL_MAX_WORDS}`);\n  }\n  if (emailWords < 80) {\n    reasons.push(`email_body ${emailWords} words is too short/incomplete`);\n  }\n  if (liChars > REVIEW_CONFIG.LINKEDIN_MAX_CHARS) {\n    reasons.push(`linkedin_note ${liChars} chars > ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS}`);\n  }\n  if (liChars < 80) {\n    reasons.push(`linkedin_note ${liChars} chars is too short/incomplete`);\n  }\n  if (!String(draft.email_subject || \"\").trim()) {\n    reasons.push(\"missing email_subject\");\n  }\n  if (!hasConcrete && clamp10(scores.specificity_score) <= REVIEW_CONFIG.SPECIFICITY_MIN_OK) {\n    reasons.push(\"no concrete company/role-specific reason\");\n  }\n  if (banned.length) {\n    reasons.push(`banned phrases: ${banned.join(\"; \")}`);\n  }\n\n  return { needs_revision: reasons.length > 0, reasons, email_words: emailWords, linkedin_chars: liChars, banned };\n}\n\n// ---- prompt builders -------------------------------------------------------\n\nfunction buildScorePrompt(draft, ctx) {\n  const system = `You are a strict reviewer of cold outreach written for Demo User, a new-grad engineer. Score the draft below on four dimensions, 0 to 10, where 0 = not a problem at all and 10 = very bad. Be honest and harsh; this is quality control, not encouragement.\n\nDIMENSIONS:\n- too_ai_score: sounds robotic, over-polished, fake, generic, or recruiter-spammy. 0 = sounds human and natural; 10 = obviously AI/templated.\n- too_long_score: 0 if email_body <= 150 words AND linkedin_note <= 300 chars; raise toward 10 the more either is over.\n- generic_score: could this be sent to any company with no changes? 0 = clearly tailored to THIS company/role; 10 = totally generic.\n- specificity_score: HIGHER means more specific and useful. 0 = vague; 10 = concrete, references this company/role/contact meaningfully. (Note: this one rewards good writing.)\n\nAlso decide approve_or_revise (\"approve\" or \"revise\") and list concrete, actionable revision_notes (what to change, specifically).\n\nOutput STRICT JSON only — no markdown, no commentary. EXACTLY this shape:\n{\n  \"too_ai_score\": 0,\n  \"too_long_score\": 0,\n  \"generic_score\": 0,\n  \"specificity_score\": 0,\n  \"approve_or_revise\": \"\",\n  \"revision_notes\": []\n}`;\n\n  const user = `Score this draft.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"}\n\nEMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nEMAIL_BODY (${wordCount(draft.email_body)} words):\n${draft.email_body || \"\"}\n\nLINKEDIN_NOTE (${charCount(draft.linkedin_note)} chars):\n${draft.linkedin_note || \"\"}`;\n\n  return { system, user };\n}\n\nfunction buildRevisionPrompt(draft, scores, reasons, ctx, ref) {\n  const blurbs = (ref && ref.project_blurbs) || {};\n  const blurbText = Object.keys(blurbs).map((k) => `- ${k}: ${blurbs[k]}`).join(\"\\n\");\n  const banned = BANNED_PHRASES.map((p) => `\"${p}\"`).join(\", \");\n  const kindText = lc(ctx.contact_title);\n  const contactKind = /recruit|talent|sourcer|people ops|\\bhr\\b/.test(kindText)\n    ? \"recruiter\"\n    : /founder|co-?founder|cto|ceo|chief|\\bvp\\b|head of|director|eng(ineering)? lead|principal|staff/.test(kindText)\n      ? \"founder_or_lead\"\n      : \"other\";\n\n  const system = `You revise cold outreach for Demo User, a new-grad engineer doing a targeted job search. A reviewer flagged problems. Rewrite the email and LinkedIn note to fix them while keeping the user's voice. Do NOT invent facts. Output STRICT JSON only.\n\nHARD RULES FOR THE REVISION:\n- email_body: ${REVIEW_CONFIG.EMAIL_MIN_WORDS}-${REVIEW_CONFIG.EMAIL_MAX_WORDS} words if possible, never over ${REVIEW_CONFIG.EMAIL_MAX_WORDS}. Shorter is fine.\n- Sound natural and direct, like a real person. Short paragraphs, not cover-letter style. No exaggerated enthusiasm, no long intro.\n- Prefer opening with \"I recently applied / saw the role and wanted to reach out directly\" over recruiter-speak.\n- Use ONE concrete reason this company/role stood out. Not three. Not a neat list.\n- Use AT MOST one project/story angle, and only if it genuinely fits.\n- If a project angle's blurb includes a URL (e.g., a GitHub link), include that exact link naturally where the project is mentioned, and keep any such link the original draft already had. Never invent or alter a link.\n- Keep one natural resume line near the end (\"I attached my resume for context\"). Do not say \"attached below\".\n- Do not write a neat three-part AI list like \"X, Y, and Z\" unless those facts are truly necessary.\n- Cut any sentence that could be sent to a different company with no changes.\n- Do NOT add fake facts, metrics, alumni, or claims that were not in the original.\n- NEVER use these banned phrases in any form: ${banned}.\n- End email_body with EXACTLY this signature and nothing after it:\nSincerely,\nDemo User\nportfolio.example.com\n  No \"Thanks,\", no \"Best,\", no \"Portfolio:\" line, no email address, no links, no second signoff, no test-mode text.\n\nLINKEDIN NOTE RULES:\n- Under ${REVIEW_CONFIG.LINKEDIN_MAX_CHARS} characters (aim 250-300). Count characters.\n- Sound like a person, not a mini cover letter. ONE specific reason only. Do not over-repeat the job description.\n- This contact is a ${contactKind}. If recruiter: it is fine to say he applied and wanted to reach out directly. If founder_or_lead: focus on the technical/product reason, not the application.\n- Never use \"I'd like to connect and learn about next steps\", \"excited to apply\", \"aligns with my background\", \"strong fit\", or generic \"innovative work\".\n\nReturn EXACTLY this JSON shape:\n{\n  \"email_subject\": \"\",\n  \"email_body\": \"\",\n  \"linkedin_note\": \"\"\n}`;\n\n  const user = `Revise this draft to fix the reviewer's notes.\n\nCOMPANY: ${ctx.company || \"\"}\nROLE: ${ctx.role_title || \"\"}\nROLE_TYPE: ${ctx.role_type || \"\"}\nWHY THIS ROLE STOOD OUT (intake): ${ctx.outreach_angle || \"\"}\nKEY REQUIREMENTS: ${ctx.requirements || \"\"}\nKEYWORDS: ${ctx.keywords || \"\"}\nCONTACT: ${ctx.contact_name || \"\"} — ${ctx.contact_title || \"\"} (kind: ${contactKind})\nWHY THIS PERSON (ranking note): ${ctx.why_this_person || \"\"}\n\nREVIEWER SCORES (0 good .. 10 bad, except specificity where 10 = good):\n- too_ai_score: ${clamp10(scores.too_ai_score)}\n- too_long_score: ${clamp10(scores.too_long_score)}\n- generic_score: ${clamp10(scores.generic_score)}\n- specificity_score: ${clamp10(scores.specificity_score)}\n\nREVIEWER REVISION NOTES:\n${(reasons || []).map((r) => `- ${r}`).join(\"\\n\") || \"- (none)\"}\n\nCURRENT EMAIL_SUBJECT:\n${draft.email_subject || \"\"}\n\nCURRENT EMAIL_BODY:\n${draft.email_body || \"\"}\n\nCURRENT LINKEDIN_NOTE:\n${draft.linkedin_note || \"\"}\n\nTHE USER'S VOICE (match, do not copy):\n${(ref && ref.voice) || \"\"}\n\nAVAILABLE PROJECT ANGLES (use at most one, only if it fits):\n${blurbText}`;\n\n  return { system, user };\n}\n\n// Robustly pull text/object out of an LLM node result.\nfunction getLlmJson(response) {\n  const looksLikePayload = (obj) => {\n    if (!obj || typeof obj !== \"object\" || Array.isArray(obj)) return false;\n    return [\n      \"email_subject\", \"email_body\", \"linkedin_note\",\n      \"too_ai_score\", \"too_long_score\", \"generic_score\", \"specificity_score\",\n      \"approve_or_revise\", \"revision_notes\",\n    ].some((k) => Object.prototype.hasOwnProperty.call(obj, k));\n  };\n  const parseString = (value) => {\n    const t = String(value || \"\").trim();\n    if (!t) return null;\n    try { return JSON.parse(t); } catch (e) { return null; }\n  };\n\n  if (response == null) return null;\n  if (typeof response === \"string\") {\n    return parseString(response);\n  }\n  if (typeof response === \"object\") {\n    if (looksLikePayload(response)) return response;\n\n    for (const key of [\"output_text\", \"text\", \"content\"]) {\n      if (typeof response[key] === \"string\") {\n        const parsed = parseString(response[key]);\n        if (parsed) return parsed;\n      }\n    }\n\n    const nestedCandidates = [\n      response.message?.content,\n      response.data?.message?.content,\n      response.response,\n      response.result,\n      response.json,\n      response.body,\n      response.data,\n    ];\n    for (const candidate of nestedCandidates) {\n      if (candidate == null || candidate === response) continue;\n      const parsed = getLlmJson(candidate);\n      if (parsed) return parsed;\n    }\n\n    if (Array.isArray(response.output)) {\n      for (const item of response.output) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (Array.isArray(response.content)) {\n      for (const item of response.content) {\n        const parsed = getLlmJson(item);\n        if (parsed) return parsed;\n      }\n    }\n    if (response.choices && response.choices[0] && response.choices[0].message) {\n      const parsed = getLlmJson(response.choices[0].message);\n      if (parsed) return parsed;\n    }\n  }\n  return null;\n}\n\n// MVP 6 — Anti-AI Review: Finalize\n// Converges the three pass-points (no-revision / after 1 / after 2) into the final\n// Drafts row with status=ready_for_approval, plus the Jobs status update and the\n// completion log. (review_lib.js prepended -> wordCount/num available.) Runs once.\n\nconst f = $json;                       // canonical output from whichever Decide fired\nconst sd = $(\"Select Draft\").first().json; // preserved original Drafts row fields\n\nconst nowIso = new Date().toISOString();\nconst emailBody = enforceSignature(String(f.final_email_body || \"\"));\nconst linkedinNote = String(f.final_linkedin_note || \"\");\nconst runRevisions = num(f.run_revisions);\nconst finalBanned = findBannedPhrases(String(f.final_email_subject || \"\"), emailBody, linkedinNote);\nconst finalIssues = [];\nif (finalBanned.length) finalIssues.push(`banned phrases still present: ${finalBanned.join(\"; \")}`);\nif (!String(f.final_email_subject || \"\").trim()) finalIssues.push(\"missing email subject\");\nif (wordCount(emailBody) < 80) finalIssues.push(`email body too short/incomplete (${wordCount(emailBody)} words)`);\nif (linkedinNote.length < 80) finalIssues.push(`LinkedIn note too short/incomplete (${linkedinNote.length} chars)`);\nconst finalStatus = finalIssues.length ? \"needs_user_revision\" : \"ready_for_approval\";\nconst jobsStatusUpdate = finalIssues.length ? \"draft_needs_user_revision\" : \"draft_ready_for_approval\";\n\nconst draftRow = {\n  draft_id: sd.draft_id,\n  job_url: sd.job_url || f.job_url || \"\",\n  normalized_job_url: sd.normalized_job_url,\n  contact_id: sd.contact_id,\n  company: f.company || sd.company || \"\",\n  role_title: f.role_title || sd.role_title || \"\",\n  contact_name: f.contact_name || sd.contact_name || \"\",\n  contact_title: f.contact_title || sd.contact_title || \"\",\n  email_subject: String(f.final_email_subject || \"\"),\n  email_body: emailBody,\n  linkedin_note: linkedinNote,\n  too_ai_score: num(f.too_ai_score),\n  too_long_score: num(f.too_long_score),\n  generic_score: num(f.generic_score),\n  specificity_score: num(f.specificity_score),\n  status: finalStatus,\n  // MVP 6 does NOT approve; preserve whatever the user set.\n  approved_by_user: sd.approved_by_user === true,\n  revision_count: num(f.revision_count),\n  user_revision_notes: String(sd.user_revision_notes || \"\"),\n  created_at: sd.created_at,           // preserved from the original draft\n  updated_at: nowIso,\n};\n\nconst action = runRevisions === 0\n  ? `Anti-AI review passed without revision — draft ${sd.draft_id} ${finalStatus}`\n  : `Anti-AI review completed — draft ${sd.draft_id} ${finalStatus} after ${runRevisions} revision(s)`;\nconst manualAction = finalBanned.length\n  ? `Revise manually before approval. ${finalIssues.join(\"; \")}`\n  : finalIssues.length\n    ? `Revise manually before approval. ${finalIssues.join(\"; \")}`\n  : \"Review the draft in the Drafts tab and approve manually. MVP 6 does not send or approve anything.\";\n\nreturn [{ json: {\n  ...draftRow,\n  jobs_status_update: jobsStatusUpdate,\n  run_revisions: runRevisions,\n  final_banned_phrases: finalBanned.join(\"; \"),\n  email_word_count: wordCount(emailBody),\n  linkedin_char_count: linkedinNote.length,\n  // log fields (completed)\n  timestamp: nowIso,\n  workflow_name: \"MVP 6 - Anti-AI Review\",\n  action_taken: action,\n  success: true,\n  error_message: \"\",\n  next_required_manual_action: manualAction,\n} }];\n"
+      },
+      "id": "c6000000-0000-4000-8000-00000000001b",
+      "name": "Finalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "draft_id": "={{ $json.draft_id }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "contact_id": "={{ $json.contact_id }}",
+            "company": "={{ $json.company }}",
+            "role_title": "={{ $json.role_title }}",
+            "contact_name": "={{ $json.contact_name }}",
+            "contact_title": "={{ $json.contact_title }}",
+            "email_subject": "={{ $json.email_subject }}",
+            "email_body": "={{ $json.email_body }}",
+            "linkedin_note": "={{ $json.linkedin_note }}",
+            "too_ai_score": "={{ $json.too_ai_score }}",
+            "too_long_score": "={{ $json.too_long_score }}",
+            "generic_score": "={{ $json.generic_score }}",
+            "specificity_score": "={{ $json.specificity_score }}",
+            "status": "={{ $json.status }}",
+            "approved_by_user": "={{ $json.approved_by_user }}",
+            "revision_count": "={{ $json.revision_count }}",
+            "user_revision_notes": "={{ $json.user_revision_notes }}",
+            "created_at": "={{ $json.created_at }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "matchingColumns": [
+            "draft_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-00000000001c",
+      "name": "Upsert Drafts Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Finalize').first().json.normalized_job_url }}",
+            "status": "={{ $('Finalize').first().json.jobs_status_update }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-00000000001d",
+      "name": "Update Jobs Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $('Finalize').first().json.timestamp }}",
+            "workflow_name": "={{ $('Finalize').first().json.workflow_name }}",
+            "job_url": "={{ $('Finalize').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Finalize').first().json.normalized_job_url }}",
+            "action_taken": "={{ $('Finalize').first().json.action_taken }}",
+            "success": "={{ $('Finalize').first().json.success }}",
+            "error_message": "={{ $('Finalize').first().json.error_message }}",
+            "next_required_manual_action": "={{ $('Finalize').first().json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c6000000-0000-4000-8000-00000000001e",
+      "name": "Append Logs (completed)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, outcome: 'reviewed', draft_id: $('Finalize').first().json.draft_id, status: $('Finalize').first().json.status, jobs_status: $('Finalize').first().json.jobs_status_update, revision_count: $('Finalize').first().json.revision_count, run_revisions: $('Finalize').first().json.run_revisions, too_ai_score: $('Finalize').first().json.too_ai_score, too_long_score: $('Finalize').first().json.too_long_score, generic_score: $('Finalize').first().json.generic_score, specificity_score: $('Finalize').first().json.specificity_score, email_word_count: $('Finalize').first().json.email_word_count, linkedin_char_count: $('Finalize').first().json.linkedin_char_count } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c6000000-0000-4000-8000-00000000001f",
+      "name": "Respond (success)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2800,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Review Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Review Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Review Input": {
+      "main": [
+        [
+          {
+            "node": "Reference Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reference Config": {
+      "main": [
+        [
+          {
+            "node": "Read All Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read All Drafts": {
+      "main": [
+        [
+          {
+            "node": "Select Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Draft": {
+      "main": [
+        [
+          {
+            "node": "IF Should Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Should Review": {
+      "main": [
+        [
+          {
+            "node": "Append Logs (started)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Logs (skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs (skip)": {
+      "main": [
+        [
+          {
+            "node": "Respond (skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs (started)": {
+      "main": [
+        [
+          {
+            "node": "Lookup Jobs Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Jobs Row": {
+      "main": [
+        [
+          {
+            "node": "Lookup Contact Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Contact Row": {
+      "main": [
+        [
+          {
+            "node": "Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Context": {
+      "main": [
+        [
+          {
+            "node": "Score #1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score #1": {
+      "main": [
+        [
+          {
+            "node": "Decide #1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide #1": {
+      "main": [
+        [
+          {
+            "node": "IF Needs Revision #1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Needs Revision #1": {
+      "main": [
+        [
+          {
+            "node": "Revise #1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revise #1": {
+      "main": [
+        [
+          {
+            "node": "Apply Revision #1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Revision #1": {
+      "main": [
+        [
+          {
+            "node": "Append Logs (revised 1)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Score #2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score #2": {
+      "main": [
+        [
+          {
+            "node": "Decide #2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide #2": {
+      "main": [
+        [
+          {
+            "node": "IF Needs Revision #2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Needs Revision #2": {
+      "main": [
+        [
+          {
+            "node": "Revise #2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revise #2": {
+      "main": [
+        [
+          {
+            "node": "Apply Revision #2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Revision #2": {
+      "main": [
+        [
+          {
+            "node": "Append Logs (revised 2)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Score #3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score #3": {
+      "main": [
+        [
+          {
+            "node": "Decide #3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide #3": {
+      "main": [
+        [
+          {
+            "node": "Finalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize": {
+      "main": [
+        [
+          {
+            "node": "Upsert Drafts Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Drafts Row": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status": {
+      "main": [
+        [
+          {
+            "node": "Append Logs (completed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs (completed)": {
+      "main": [
+        [
+          {
+            "node": "Respond (success)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    "public-template"
+  ],
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  }
+}

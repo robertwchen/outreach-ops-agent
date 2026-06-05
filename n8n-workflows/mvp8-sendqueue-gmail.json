@@ -1,0 +1,805 @@
+{
+  "id": "mvp8SendQueueGmail",
+  "name": "MVP 8 - SendQueue Gmail",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "process_sendqueue",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000001",
+      "name": "SendQueue Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1500,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 8 - SendQueue Gmail: parse { send_id, process_next, allow_real_send }.\nconst input = $json.body ?? $json;\nconst asBool = (v, defaultValue) => {\n  if (v === undefined || v === null || v === \"\") return defaultValue;\n  if (v === true || String(v).trim().toLowerCase() === \"true\") return true;\n  if (v === false || String(v).trim().toLowerCase() === \"false\") return false;\n  return defaultValue;\n};\nreturn [{\n  json: {\n    send_id: String(input.send_id || \"\").trim(),\n    process_next: asBool(input.process_next, true),\n    allow_real_send: asBool(input.allow_real_send, false),\n  },\n}];\n"
+      },
+      "id": "c8000000-0000-4000-8000-000000000002",
+      "name": "Extract Send Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SendQueue",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000003",
+      "name": "Read SendQueue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -1100,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000004",
+      "name": "Read Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -900,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 8 - SendQueue Gmail: select queue row, compute send_at, and decide send/block/schedule.\nconst WORKFLOW_NAME = \"MVP 8 - SendQueue Gmail\";\nconst TEST_USER_EMAIL = \"{{TEST_RECIPIENT_EMAIL}}\";\nconst TEST_USER_FROM = \"Demo User <{{TEST_RECIPIENT_EMAIL}}>\";\nconst RESUME_PATH = \"{{RESUME_ATTACHMENT_PATH_OPTIONAL}}\";\nconst now = new Date();\nconst nowIso = now.toISOString();\nconst today = nowIso.slice(0, 10);\nconst inp = $(\"Extract Send Input\").first().json;\n\nconst lc = (v) => String(v ?? \"\").trim().toLowerCase();\nconst isTrue = (v) => v === true || lc(v) === \"true\";\nconst rows = (nodeName, requiredKey) =>\n  $(nodeName).all().map((i) => i.json).filter((r) => r && (!requiredKey || r[requiredKey]));\n\nconst sendRows = rows(\"Read SendQueue\", \"send_id\");\nconst jobRows = rows(\"Read Jobs\", \"normalized_job_url\");\nconst allowedStatuses = new Set([\"approved_waiting_schedule\", \"approved_waiting_real_send\", \"queued\"]);\n\nfunction parseBoolDefaultTrue(v) {\n  if (v === false || lc(v) === \"false\") return false;\n  return true;\n}\n\nfunction valueFrom(...vals) {\n  for (const v of vals) {\n    const s = String(v ?? \"\").trim();\n    if (s) return s;\n  }\n  return \"\";\n}\n\nfunction oldestQueueSort(a, b) {\n  const ta = Date.parse(a.send_at);\n  const tb = Date.parse(b.send_at);\n  const va = Number.isFinite(ta) ? ta : 0;\n  const vb = Number.isFinite(tb) ? tb : 0;\n  return va - vb;\n}\n\nfunction zoneFromContext(row, job) {\n  return { timeZone: \"America/New_York\", label: \"Eastern\", hour: 9, minute: 7 };\n}\n\nfunction localParts(date, timeZone) {\n  const fmt = new Intl.DateTimeFormat(\"en-US\", {\n    timeZone,\n    year: \"numeric\",\n    month: \"2-digit\",\n    day: \"2-digit\",\n    hour: \"2-digit\",\n    minute: \"2-digit\",\n    second: \"2-digit\",\n    hour12: false,\n  });\n  const out = {};\n  for (const part of fmt.formatToParts(date)) {\n    if (part.type !== \"literal\") out[part.type] = part.value;\n  }\n  let hour = Number(out.hour);\n  if (hour === 24) hour = 0;\n  return {\n    year: Number(out.year),\n    month: Number(out.month),\n    day: Number(out.day),\n    hour,\n    minute: Number(out.minute),\n    second: Number(out.second),\n  };\n}\n\nfunction addDaysLocal(y, m, d, days) {\n  const dt = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));\n  return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1, day: dt.getUTCDate() };\n}\n\nfunction isWeekendLocal(y, m, d) {\n  const dow = new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();\n  return dow === 0 || dow === 6;\n}\n\nfunction zonedLocalToUtcIso(y, m, d, h, min, timeZone) {\n  const guess = Date.UTC(y, m - 1, d, h, min, 0);\n  const parts = localParts(new Date(guess), timeZone);\n  const formattedAsUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);\n  const offsetMs = formattedAsUtc - guess;\n  return new Date(guess - offsetMs).toISOString();\n}\n\nfunction computeSendAt(zone) {\n  let p = localParts(now, zone.timeZone);\n  for (let i = 0; i < 10; i++) {\n    if (!isWeekendLocal(p.year, p.month, p.day)) {\n      const candidateIso = zonedLocalToUtcIso(p.year, p.month, p.day, zone.hour, zone.minute, zone.timeZone);\n      if (Date.parse(candidateIso) > now.getTime()) return candidateIso;\n    }\n    p = addDaysLocal(p.year, p.month, p.day, 1);\n  }\n  return new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();\n}\n\nlet row = null;\nconst requestedSendId = String(inp.send_id || \"\").trim();\nif (requestedSendId) {\n  const exact = sendRows.filter((r) => lc(r.send_id) === lc(requestedSendId));\n  const processable = exact.filter((r) => allowedStatuses.has(lc(r.status)));\n  const candidates = processable.length ? processable : exact;\n  candidates.sort((a, b) => {\n    const pa = allowedStatuses.has(lc(a.status)) ? 0 : 1;\n    const pb = allowedStatuses.has(lc(b.status)) ? 0 : 1;\n    if (pa !== pb) return pa - pb;\n    return (b.__row || 0) - (a.__row || 0);\n  });\n  row = candidates[0] || null;\n} else if (inp.process_next === true) {\n  const candidates = sendRows.filter((r) => allowedStatuses.has(lc(r.status)));\n  candidates.sort(oldestQueueSort);\n  row = candidates[0] || null;\n}\n\nconst logs = [];\nfunction log(actionTaken, success = true, errorMessage = \"\", nextAction = \"\") {\n  logs.push({\n    timestamp: nowIso,\n    workflow_name: WORKFLOW_NAME,\n    job_url: row?.job_url || \"\",\n    normalized_job_url: row?.normalized_job_url || \"\",\n    action_taken: actionTaken,\n    success,\n    error_message: errorMessage,\n    next_required_manual_action: nextAction,\n  });\n}\n\nlog(requestedSendId ? \"Send workflow started for send_id \" + requestedSendId : \"Send workflow started for next queued SendQueue row\");\n\nfunction invalid(outcome, errorMessage, nextAction) {\n  log(\"send workflow error\", false, errorMessage, nextAction);\n  return [{\n    json: {\n      valid: false,\n      should_send: false,\n      response_code: 400,\n      outcome,\n      logs,\n      response: { ok: false, outcome, error_message: errorMessage, next_required_manual_action: nextAction },\n    },\n  }];\n}\n\nif (!row) {\n  return invalid(\n    \"no_valid_sendqueue_row\",\n    requestedSendId ? 'send_id \"' + requestedSendId + '\" not found in SendQueue' : \"No SendQueue row has a processable scheduling status\",\n    \"Approve a draft in MVP 7 first, or pass a valid send_id.\",\n  );\n}\nif (!allowedStatuses.has(lc(row.status))) {\n  return invalid(\n    \"sendqueue_status_not_processable\",\n    \"SendQueue row \" + row.send_id + \" has status=\" + (row.status || \"(blank)\") + \"; expected approved_waiting_schedule, approved_waiting_real_send, or queued\",\n    \"Only process rows with a recognized scheduling status.\",\n  );\n}\n\nconst job = jobRows.find((j) => lc(j.normalized_job_url) === lc(row.normalized_job_url)) || {};\nconst zone = zoneFromContext(row, job);\nconst rowTestMode = parseBoolDefaultTrue(row.test_mode);\nconst allowRealSend = inp.allow_real_send === true;\nlet sendAt = valueFrom(row.send_at);\nif (!sendAt || !Number.isFinite(Date.parse(sendAt))) sendAt = computeSendAt(zone);\nconst due = Date.parse(sendAt) <= now.getTime();\n\nconst sendqueuePre = {\n  send_id: row.send_id,\n  job_url: valueFrom(row.job_url, job.job_url),\n  normalized_job_url: valueFrom(row.normalized_job_url, job.normalized_job_url),\n  contact_id: valueFrom(row.contact_id),\n  recipient_email: valueFrom(row.recipient_email),\n  email_subject: String(row.email_subject || \"\"),\n  email_body: String(row.email_body || \"\"),\n  send_at: sendAt,\n  timezone: valueFrom(row.timezone, job.timezone, zone.label),\n  status: \"queued\",\n  sent_at: valueFrom(row.sent_at),\n  test_mode: rowTestMode,\n  error_message: \"\",\n};\n\nlet shouldSend = false;\nlet outcome = \"scheduled\";\nlet gmailTo = \"\";\nlet gmailSubject = \"\";\nlet gmailBody = \"\";\nlet gmailHtmlBody = \"\";\nlet jobsStatusUpdate = \"\";\nlet responseCode = 200;\n\nfunction escapeHtml(value) {\n  return String(value || \"\")\n    .replace(/&/g, \"&amp;\")\n    .replace(/</g, \"&lt;\")\n    .replace(/>/g, \"&gt;\")\n    .replace(/\"/g, \"&quot;\");\n}\n\nfunction htmlFromPlainText(value) {\n  const normalized = String(value || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\").trim();\n  if (!normalized) return \"\";\n  const paragraphs = normalized\n    .split(/\\n{2,}/)\n    .map((p) => p.trim())\n    .filter(Boolean);\n  return paragraphs\n    .map((p) => \"<p>\" + escapeHtml(p).replace(/\\n/g, \"<br>\") + \"</p>\")\n    .join(\"\\n\");\n}\n\n// Final guarantee: the real email always ends with EXACTLY the user's signature and\n// nothing after it, regardless of what is stored in the SendQueue row. Idempotent.\nconst CANONICAL_SIGNATURE = \"Sincerely,\\nDemo User\\nportfolio.example.com\";\nfunction enforceSignature(body) {\n  let text = String(body || \"\").replace(/\\r\\n/g, \"\\n\").replace(/\\r/g, \"\\n\");\n  text = text.replace(/^\\s*TEST MODE[^\\n]*\\n?/gim, \"\");\n  text = text.replace(/^\\s*This was sent only to the user[^\\n]*\\n?/gim, \"\");\n  text = text.trim();\n  const lines = text.split(\"\\n\");\n  const isSigish = (s) => {\n    const t = s.trim();\n    if (t === \"\") return true;\n    const low = t.toLowerCase().replace(/[.,!]+$/, \"\");\n    if (/^(sincerely|regards|best|kind regards|warm regards|warmly|cheers|respectfully|thanks|thank you|many thanks|appreciate|i appreciate|looking forward|i look forward|talk soon|best wishes|all the best)\\b/.test(low) && low.split(/\\s+/).length <= 6) return true;\n    if (low === \"demo user\" || low === \"demo\" || low === \"- demo user\" || low === \"- demo\" || low === \"-demo user\" || low === \"-demo\") return true;\n    if (/^(portfolio|website|site|github|linkedin|email|web)\\s*[:\\-]/.test(low)) return true;\n    if (/portfolio-example\\.com/.test(low)) return true;\n    if (/(linkedin|github)\\.com/.test(low)) return true;\n    if (/^https?:\\/\\//.test(low)) return true;\n    if (/^<?[\\w.+-]+@[\\w-]+\\.[\\w.-]+>?$/.test(low)) return true;\n    return false;\n  };\n  while (lines.length && isSigish(lines[lines.length - 1])) lines.pop();\n  text = lines.join(\"\\n\").trimEnd();\n  return (text ? text + \"\\n\\n\" : \"\") + CANONICAL_SIGNATURE;\n}\n\nif (!due) {\n  outcome = \"scheduled\";\n  sendqueuePre.status = !rowTestMode && allowRealSend ? \"approved_waiting_real_send\" : \"queued\";\n  log(\"send scheduled for \" + sendqueuePre.send_id + \" at \" + sendAt + \" (\" + zone.label + \")\", true, \"\", \"Wait until send_at is due.\");\n} else if (!rowTestMode && !allowRealSend) {\n  outcome = \"blocked_real_send\";\n  sendqueuePre.status = \"real_send_blocked\";\n  sendqueuePre.error_message = \"Real send blocked because allow_real_send=false\";\n  log(\"real send blocked for \" + sendqueuePre.send_id, true, \"allow_real_send=false\", \"Pass allow_real_send=true only when you intentionally want a real email sent.\");\n} else if (!rowTestMode && !sendqueuePre.recipient_email) {\n  outcome = \"send_error\";\n  responseCode = 400;\n  sendqueuePre.status = \"send_error\";\n  sendqueuePre.error_message = \"recipient_email is blank\";\n  log(\"send error for \" + sendqueuePre.send_id, false, \"recipient_email is blank\", \"Add recipient_email before real sending.\");\n} else {\n  outcome = rowTestMode ? \"sending_test_email\" : \"sending_real_email\";\n  shouldSend = true;\n  sendqueuePre.status = \"queued\";\n  gmailTo = rowTestMode ? TEST_USER_EMAIL : sendqueuePre.recipient_email;\n  gmailSubject = rowTestMode ? \"[TEST] \" + sendqueuePre.email_subject : sendqueuePre.email_subject;\n  // The exact body that would be sent for real, signature guaranteed. Test mode only\n  // prepends a separate warning above this same body — it never edits the body itself.\n  const finalBody = enforceSignature(sendqueuePre.email_body);\n  sendqueuePre.email_body = finalBody;\n  const header = rowTestMode\n    ? \"TEST MODE ONLY\\nThis was sent only to the user. Real recipient would be: \" + (sendqueuePre.recipient_email || \"(blank)\") + \".\\n\\n\"\n    : \"\";\n  gmailBody = header + finalBody;\n  const htmlHeader = rowTestMode\n    ? \"<p><strong>TEST MODE ONLY</strong><br>This was sent only to the user. Real recipient would be: \" + escapeHtml(sendqueuePre.recipient_email || \"(blank)\") + \".</p>\"\n    : \"\";\n  gmailHtmlBody = htmlHeader + htmlFromPlainText(finalBody);\n  log(rowTestMode ? \"test email sending started for \" + sendqueuePre.send_id : \"real email sending started for \" + sendqueuePre.send_id, true, \"\", \"\");\n}\n\nreturn [{\n  json: {\n    valid: true,\n    response_code: responseCode,\n    outcome,\n    should_send: shouldSend,\n    is_test_mode: rowTestMode,\n    allow_real_send: allowRealSend,\n    sendqueue_pre: sendqueuePre,\n    gmail_to: gmailTo,\n    gmail_from: TEST_USER_FROM,\n    gmail_reply_to: TEST_USER_EMAIL,\n    gmail_subject: gmailSubject,\n    gmail_body: gmailBody,\n    gmail_html_body: gmailHtmlBody,\n    resume_attachment_path: RESUME_PATH,\n    resume_attachment_filename: \"resume.pdf\",\n    existing_job: job,\n    jobs_status_update: jobsStatusUpdate,\n    logs,\n    response: {\n      ok: responseCode < 400,\n      outcome,\n      send_id: sendqueuePre.send_id,\n      send_at: sendAt,\n      timezone: sendqueuePre.timezone,\n      test_mode: rowTestMode,\n      would_send_to: gmailTo,\n      real_recipient: sendqueuePre.recipient_email,\n      status: sendqueuePre.status,\n      next_required_manual_action: shouldSend\n        ? \"Gmail will create a draft with the user's verified {{TEST_RECIPIENT_EMAIL}} alias, attach the resume, and send now. In test mode it only sends to the user.\"\n        : outcome === \"scheduled\"\n          ? \"Wait until send_at is due.\"\n          : \"Review the SendQueue row and Logs.\",\n    },\n  },\n}];\n"
+      },
+      "id": "c8000000-0000-4000-8000-000000000005",
+      "name": "Build Send Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c8000000-0000-4000-8000-000000000006-c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000006",
+      "name": "IF Valid Send Row",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SendQueue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "send_id": "={{ $('Build Send Decision').first().json.sendqueue_pre.send_id }}",
+            "job_url": "={{ $('Build Send Decision').first().json.sendqueue_pre.job_url }}",
+            "normalized_job_url": "={{ $('Build Send Decision').first().json.sendqueue_pre.normalized_job_url }}",
+            "contact_id": "={{ $('Build Send Decision').first().json.sendqueue_pre.contact_id }}",
+            "recipient_email": "={{ $('Build Send Decision').first().json.sendqueue_pre.recipient_email }}",
+            "email_subject": "={{ $('Build Send Decision').first().json.sendqueue_pre.email_subject }}",
+            "email_body": "={{ $('Build Send Decision').first().json.sendqueue_pre.email_body }}",
+            "send_at": "={{ $('Build Send Decision').first().json.sendqueue_pre.send_at }}",
+            "timezone": "={{ $('Build Send Decision').first().json.sendqueue_pre.timezone }}",
+            "status": "={{ $('Build Send Decision').first().json.sendqueue_pre.status }}",
+            "sent_at": "={{ $('Build Send Decision').first().json.sendqueue_pre.sent_at }}",
+            "test_mode": "={{ $('Build Send Decision').first().json.sendqueue_pre.test_mode }}",
+            "error_message": "={{ $('Build Send Decision').first().json.sendqueue_pre.error_message }}"
+          },
+          "matchingColumns": [
+            "send_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000007",
+      "name": "Update SendQueue Pre",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -300,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c8000000-0000-4000-8000-000000000008-c1",
+              "leftValue": "={{ $('Build Send Decision').first().json.should_send }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000008",
+      "name": "IF Should Send Gmail",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "filePath": "{{RESUME_ATTACHMENT_PATH_OPTIONAL}}",
+        "dataPropertyName": "resume"
+      },
+      "id": "c8000000-0000-4000-8000-000000000009",
+      "name": "Read Resume PDF",
+      "type": "n8n-nodes-base.readBinaryFile",
+      "typeVersion": 1,
+      "position": [
+        100,
+        -320
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $('Build Send Decision').first().json.gmail_subject }}",
+        "emailType": "html",
+        "message": "={{ $('Build Send Decision').first().json.gmail_html_body }}",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "resume"
+              }
+            ]
+          },
+          "fromAlias": "{{TEST_RECIPIENT_EMAIL}}",
+          "replyTo": "{{TEST_RECIPIENT_EMAIL}}",
+          "sendTo": "={{ $('Build Send Decision').first().json.gmail_to }}"
+        }
+      },
+      "id": "c8000000-0000-4000-8000-00000000000a",
+      "name": "Create Gmail Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        300,
+        -320
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ { id: $('Create Gmail Draft').first().json.id } }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "c8000000-0000-4000-8000-00000000000b",
+      "name": "Send Gmail Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        500,
+        -320
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 8 - SendQueue Gmail: inspect Gmail result and build final SendQueue/Jobs updates.\nconst WORKFLOW_NAME = \"MVP 8 - SendQueue Gmail\";\nconst decision = $(\"Build Send Decision\").first().json;\nconst nowIso = new Date().toISOString();\nconst base = decision.sendqueue_pre;\nconst draftItems = $(\"Create Gmail Draft\").all().map((i) => i.json);\nconst sendItems = $(\"Send Gmail Draft\").all().map((i) => i.json);\nconst draftError = draftItems.find((i) => i && i.error)?.error || \"\";\nconst sendError = sendItems.find((i) => i && i.error)?.error || \"\";\nconst gmailError = draftError || sendError || \"\";\nconst isTest = decision.is_test_mode === true;\n\nconst logs = [];\nfunction log(actionTaken, success = true, errorMessage = \"\", nextAction = \"\") {\n  logs.push({\n    timestamp: nowIso,\n    workflow_name: WORKFLOW_NAME,\n    job_url: base.job_url || \"\",\n    normalized_job_url: base.normalized_job_url || \"\",\n    action_taken: actionTaken,\n    success,\n    error_message: errorMessage,\n    next_required_manual_action: nextAction,\n  });\n}\n\nconst sendqueueFinal = { ...base, sent_at: nowIso };\nlet updateJobs = false;\nlet jobsUpdate = {\n  normalized_job_url: base.normalized_job_url,\n  status: \"\",\n  emails_sent_to: \"\",\n  email_sent_checkbox: \"\",\n  date_filled_out: \"\",\n};\nlet response;\n\nif (gmailError) {\n  sendqueueFinal.status = \"send_error\";\n  sendqueueFinal.error_message = String(gmailError);\n  log(\"send error for \" + base.send_id, false, String(gmailError), \"Fix Gmail credentials or the queue row, then retry.\");\n  response = {\n    ok: false,\n    outcome: \"send_error\",\n    send_id: base.send_id,\n    status: sendqueueFinal.status,\n    error_message: String(gmailError),\n    next_required_manual_action: \"Fix Gmail credentials or the queue row, then retry.\",\n  };\n} else if (isTest) {\n  sendqueueFinal.status = \"test_sent\";\n  sendqueueFinal.error_message = \"\";\n  updateJobs = true;\n  jobsUpdate.status = \"email_test_sent\";\n  jobsUpdate.emails_sent_to = decision.existing_job?.emails_sent_to || \"\";\n  jobsUpdate.email_sent_checkbox = decision.existing_job?.email_sent_checkbox || \"\";\n  jobsUpdate.date_filled_out = decision.existing_job?.date_filled_out || \"\";\n  log(\"test email sent for \" + base.send_id, true, \"\", \"Confirm the test email arrived at {{TEST_RECIPIENT_EMAIL}}. This did not contact the real recipient.\");\n  response = {\n    ok: true,\n    outcome: \"test_sent\",\n    send_id: base.send_id,\n    sent_to: decision.gmail_to,\n    from: decision.gmail_from,\n    real_recipient: base.recipient_email,\n    resume_attached: true,\n    status: sendqueueFinal.status,\n    next_required_manual_action: \"Confirm the debug test email arrived. Use the Dashboard real-send confirmation when ready.\",\n  };\n} else {\n  sendqueueFinal.status = \"sent\";\n  sendqueueFinal.error_message = \"\";\n  updateJobs = true;\n  const existing = String(decision.existing_job?.emails_sent_to || \"\");\n  const parts = existing.split(/[,;\\n]/).map((s) => s.trim()).filter(Boolean);\n  if (!parts.map((s) => s.toLowerCase()).includes(String(base.recipient_email || \"\").toLowerCase())) parts.push(base.recipient_email);\n  jobsUpdate.status = \"outreach_sent\";\n  jobsUpdate.emails_sent_to = parts.join(\", \");\n  jobsUpdate.email_sent_checkbox = true;\n  jobsUpdate.date_filled_out = nowIso.slice(0, 10);\n  log(\"real email sent for \" + base.send_id, true, \"\", \"No further Gmail action needed for this SendQueue row.\");\n  response = {\n    ok: true,\n    outcome: \"sent\",\n    send_id: base.send_id,\n    sent_to: base.recipient_email,\n    from: decision.gmail_from,\n    resume_attached: true,\n    status: sendqueueFinal.status,\n    next_required_manual_action: \"Real outreach email was sent.\",\n  };\n}\n\nreturn [{\n  json: {\n    sendqueue_final: sendqueueFinal,\n    update_jobs: updateJobs,\n    jobs_update: jobsUpdate,\n    logs,\n    response_code: response.ok ? 200 : 500,\n    response,\n  },\n}];\n"
+      },
+      "id": "c8000000-0000-4000-8000-00000000000c",
+      "name": "Finalize Send Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SendQueue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "send_id": "={{ $('Finalize Send Result').first().json.sendqueue_final.send_id }}",
+            "job_url": "={{ $('Finalize Send Result').first().json.sendqueue_final.job_url }}",
+            "normalized_job_url": "={{ $('Finalize Send Result').first().json.sendqueue_final.normalized_job_url }}",
+            "contact_id": "={{ $('Finalize Send Result').first().json.sendqueue_final.contact_id }}",
+            "recipient_email": "={{ $('Finalize Send Result').first().json.sendqueue_final.recipient_email }}",
+            "email_subject": "={{ $('Finalize Send Result').first().json.sendqueue_final.email_subject }}",
+            "email_body": "={{ $('Finalize Send Result').first().json.sendqueue_final.email_body }}",
+            "send_at": "={{ $('Finalize Send Result').first().json.sendqueue_final.send_at }}",
+            "timezone": "={{ $('Finalize Send Result').first().json.sendqueue_final.timezone }}",
+            "status": "={{ $('Finalize Send Result').first().json.sendqueue_final.status }}",
+            "sent_at": "={{ $('Finalize Send Result').first().json.sendqueue_final.sent_at }}",
+            "test_mode": "={{ $('Finalize Send Result').first().json.sendqueue_final.test_mode }}",
+            "error_message": "={{ $('Finalize Send Result').first().json.sendqueue_final.error_message }}"
+          },
+          "matchingColumns": [
+            "send_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-00000000000d",
+      "name": "Update SendQueue Final",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        900,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c8000000-0000-4000-8000-00000000000e-c1",
+              "leftValue": "={{ $('Finalize Send Result').first().json.update_jobs }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-00000000000e",
+      "name": "IF Update Jobs After Send",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Finalize Send Result').first().json.jobs_update.normalized_job_url }}",
+            "emails_sent_to": "={{ $('Finalize Send Result').first().json.jobs_update.emails_sent_to }}",
+            "email_sent_checkbox": "={{ $('Finalize Send Result').first().json.jobs_update.email_sent_checkbox }}",
+            "date_filled_out": "={{ $('Finalize Send Result').first().json.jobs_update.date_filled_out }}",
+            "status": "={{ $('Finalize Send Result').first().json.jobs_update.status }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-00000000000f",
+      "name": "Update Jobs After Send",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1300,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 8 - emit one log row per item in the decision/finalize payload.\n// IF false branches pass through the prior row, so read the canonical payload\n// from the decision/finalize nodes instead of trusting $json.\nlet payload = null;\ntry { payload = $(\"Finalize Send Result\").first().json; } catch (e) {}\nif (!payload || !Array.isArray(payload.logs)) {\n  try { payload = $(\"Build Send Decision\").first().json; } catch (e) {}\n}\nconst logs = Array.isArray(payload?.logs) ? payload.logs : [];\nif (!logs.length) {\n  return [{\n    json: {\n      timestamp: new Date().toISOString(),\n      workflow_name: \"MVP 8 - SendQueue Gmail\",\n      job_url: \"\",\n      normalized_job_url: \"\",\n      action_taken: \"SendQueue workflow completed without log rows\",\n      success: true,\n      error_message: \"\",\n      next_required_manual_action: \"Review the SendQueue response.\",\n    },\n  }];\n}\nreturn logs.map((row) => ({ json: row }));\n"
+      },
+      "id": "c8000000-0000-4000-8000-000000000010",
+      "name": "Build Decision Logs Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "action_taken": "={{ $json.action_taken }}",
+            "success": "={{ $json.success }}",
+            "error_message": "={{ $json.error_message }}",
+            "next_required_manual_action": "={{ $json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000011",
+      "name": "Append Decision Logs Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1300,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Build Send Decision').first().json.response }}",
+        "options": {
+          "responseCode": "={{ $('Build Send Decision').first().json.response_code }}"
+        }
+      },
+      "id": "c8000000-0000-4000-8000-000000000012",
+      "name": "Respond Decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 8 - emit one log row per item in the decision/finalize payload.\n// IF false branches pass through the prior row, so read the canonical payload\n// from the decision/finalize nodes instead of trusting $json.\nlet payload = null;\ntry { payload = $(\"Finalize Send Result\").first().json; } catch (e) {}\nif (!payload || !Array.isArray(payload.logs)) {\n  try { payload = $(\"Build Send Decision\").first().json; } catch (e) {}\n}\nconst logs = Array.isArray(payload?.logs) ? payload.logs : [];\nif (!logs.length) {\n  return [{\n    json: {\n      timestamp: new Date().toISOString(),\n      workflow_name: \"MVP 8 - SendQueue Gmail\",\n      job_url: \"\",\n      normalized_job_url: \"\",\n      action_taken: \"SendQueue workflow completed without log rows\",\n      success: true,\n      error_message: \"\",\n      next_required_manual_action: \"Review the SendQueue response.\",\n    },\n  }];\n}\nreturn logs.map((row) => ({ json: row }));\n"
+      },
+      "id": "c8000000-0000-4000-8000-000000000013",
+      "name": "Build Final Logs Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "action_taken": "={{ $json.action_taken }}",
+            "success": "={{ $json.success }}",
+            "error_message": "={{ $json.error_message }}",
+            "next_required_manual_action": "={{ $json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c8000000-0000-4000-8000-000000000014",
+      "name": "Append Final Logs Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1700,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Finalize Send Result').first().json.response }}",
+        "options": {
+          "responseCode": "={{ $('Finalize Send Result').first().json.response_code }}"
+        }
+      },
+      "id": "c8000000-0000-4000-8000-000000000015",
+      "name": "Respond Final",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1900,
+        -320
+      ]
+    }
+  ],
+  "connections": {
+    "SendQueue Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Send Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Send Input": {
+      "main": [
+        [
+          {
+            "node": "Read SendQueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read SendQueue": {
+      "main": [
+        [
+          {
+            "node": "Read Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Jobs": {
+      "main": [
+        [
+          {
+            "node": "Build Send Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Send Decision": {
+      "main": [
+        [
+          {
+            "node": "IF Valid Send Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Valid Send Row": {
+      "main": [
+        [
+          {
+            "node": "Update SendQueue Pre",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Decision Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update SendQueue Pre": {
+      "main": [
+        [
+          {
+            "node": "IF Should Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Should Send Gmail": {
+      "main": [
+        [
+          {
+            "node": "Read Resume PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Decision Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Resume PDF": {
+      "main": [
+        [
+          {
+            "node": "Create Gmail Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Gmail Draft": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail Draft": {
+      "main": [
+        [
+          {
+            "node": "Finalize Send Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Send Result": {
+      "main": [
+        [
+          {
+            "node": "Update SendQueue Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update SendQueue Final": {
+      "main": [
+        [
+          {
+            "node": "IF Update Jobs After Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Update Jobs After Send": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs After Send",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Final Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs After Send": {
+      "main": [
+        [
+          {
+            "node": "Build Final Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Decision Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Append Decision Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Decision Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Respond Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Final Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Append Final Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Final Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Respond Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  },
+  "versionId": null,
+  "triggerCount": 0,
+  "tags": [
+    "public-template"
+  ]
+}

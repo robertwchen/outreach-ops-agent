@@ -1,0 +1,21 @@
+{
+  "job_url": "https://jobs.example.com/acme/software-engineer-123",
+  "normalized_job_url": "https://jobs.example.com/acme/software-engineer-123",
+  "company": "Acme Robotics",
+  "company_domain": "acmerobotics.example",
+  "role_title": "Software Engineer",
+  "role_type": "software_engineering",
+  "priority": "normal",
+  "clay_payload_kind": "selected_person_email_enrichment",
+  "clay_mode": "email_enrichment_only_for_selected_people",
+  "full_name": "Jordan Lee",
+  "title": "Technical Recruiter",
+  "contact_type": "technical recruiter",
+  "linkedin_url": "https://www.linkedin.com/in/fake-jordan-lee",
+  "source_url": "https://example.com/acme-team",
+  "evidence_text": "Fake source says Jordan Lee is a Technical Recruiter at Acme Robotics.",
+  "why_this_person": "Current recruiter tied to engineering hiring.",
+  "selected_person_rank": 1,
+  "callback_url": "https://your-tunnel.example.com/webhook/clay_contact_return"
+}
+

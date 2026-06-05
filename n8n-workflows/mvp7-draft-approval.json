@@ -1,0 +1,743 @@
+{
+  "id": "mvp7DraftApproval",
+  "name": "MVP 7 - Draft Approval",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "approve_draft",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000001",
+      "name": "Approval Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1500,
+        0
+      ],
+      "webhookId": "{{SANITIZED_WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 7 - Draft Approval: parse { draft_id, action, user_revision_notes }.\nconst input = $json.body ?? $json;\nconst action = String(input.action || \"approve\").trim().toLowerCase();\nreturn [{\n  json: {\n    draft_id: String(input.draft_id || \"\").trim(),\n    action,\n    user_revision_notes: String(input.user_revision_notes || \"\").trim(),\n  },\n}];\n"
+      },
+      "id": "c7000000-0000-4000-8000-000000000002",
+      "name": "Extract Approval Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000003",
+      "name": "Read All Drafts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -1100,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000004",
+      "name": "Read All Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -900,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000005",
+      "name": "Read All Contacts",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -700,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SendQueue",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000006",
+      "name": "Read SendQueue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -500,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "LinkedInActionBank",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000007",
+      "name": "Read LinkedInActionBank",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        -300,
+        0
+      ],
+      "alwaysOutputData": true,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 7 - Draft Approval: select draft, validate action, build row updates.\nconst WORKFLOW_NAME = \"MVP 7 - Draft Approval\";\nconst nowIso = new Date().toISOString();\nconst inp = $(\"Extract Approval Input\").first().json;\n\nconst lc = (v) => String(v ?? \"\").trim().toLowerCase();\nconst bool = (v) => v === true || lc(v) === \"true\";\nconst rows = (nodeName, requiredKey) =>\n  $(nodeName).all().map((i) => i.json).filter((r) => r && (!requiredKey || r[requiredKey]));\n\nfunction stableHash(value) {\n  let h = 2166136261;\n  const s = String(value || \"\");\n  for (let i = 0; i < s.length; i++) {\n    h ^= s.charCodeAt(i);\n    h = Math.imul(h, 16777619);\n  }\n  return (h >>> 0).toString(36);\n}\n\nfunction oldestFirst(a, b) {\n  const ta = Date.parse(a.created_at);\n  const tb = Date.parse(b.created_at);\n  const va = Number.isFinite(ta) ? ta : Infinity;\n  const vb = Number.isFinite(tb) ? tb : Infinity;\n  return va - vb;\n}\n\nconst draftRows = rows(\"Read All Drafts\", \"draft_id\");\nconst jobRows = rows(\"Read All Jobs\", \"normalized_job_url\");\nconst contactRows = rows(\"Read All Contacts\", \"contact_id\");\nconst sendRows = rows(\"Read SendQueue\", \"send_id\");\nconst linkedinRows = rows(\"Read LinkedInActionBank\", \"linkedin_action_id\");\n\nconst allowed = new Set([\"approve\", \"reject\", \"revise_with_notes\"]);\nconst requestedDraftId = String(inp.draft_id || \"\").trim();\nconst action = lc(inp.action || \"approve\");\nconst revisionNotes = String(inp.user_revision_notes || \"\").trim();\n\nlet draft = null;\nif (requestedDraftId) {\n  draft = draftRows.find((d) => lc(d.draft_id) === lc(requestedDraftId)) || null;\n} else {\n  const ready = draftRows.filter((d) => lc(d.status) === \"ready_for_approval\");\n  ready.sort(oldestFirst);\n  draft = ready[0] || null;\n}\n\nlet job = null;\nlet contact = null;\nif (draft) {\n  job = jobRows.find((j) => lc(j.normalized_job_url) === lc(draft.normalized_job_url)) || null;\n  contact = contactRows.find((c) => lc(c.contact_id) === lc(draft.contact_id)) || null;\n}\n\nfunction valueFrom(...vals) {\n  for (const v of vals) {\n    const s = String(v ?? \"\").trim();\n    if (s) return s;\n  }\n  return \"\";\n}\n\nconst normalized = valueFrom(draft?.normalized_job_url, job?.normalized_job_url);\nconst jobUrl = valueFrom(draft?.job_url, job?.job_url);\nconst company = valueFrom(draft?.company, job?.company, contact?.company);\nconst roleTitle = valueFrom(draft?.role_title, job?.role_title);\nconst contactName = valueFrom(draft?.contact_name, contact?.full_name, [contact?.first_name, contact?.last_name].filter(Boolean).join(\" \"));\nconst contactTitle = valueFrom(draft?.contact_title, contact?.title);\nconst recipientEmail = valueFrom(contact?.email);\nconst linkedinUrl = valueFrom(contact?.linkedin_url);\nconst timezone = valueFrom(job?.timezone, draft?.timezone);\n\nconst logs = [];\nfunction log(actionTaken, success = true, errorMessage = \"\", nextAction = \"\") {\n  logs.push({\n    timestamp: nowIso,\n    workflow_name: WORKFLOW_NAME,\n    job_url: jobUrl,\n    normalized_job_url: normalized,\n    action_taken: actionTaken,\n    success,\n    error_message: errorMessage,\n    next_required_manual_action: nextAction,\n  });\n}\n\nlog(\"Approval workflow started\" + (requestedDraftId ? \" for draft \" + requestedDraftId : \" for oldest ready_for_approval draft\"));\n\nfunction invalid(outcome, errorMessage, nextAction) {\n  log(\"Approval workflow error\", false, errorMessage, nextAction);\n  return [{\n    json: {\n      valid: false,\n      response_code: 400,\n      outcome,\n      logs,\n      response: { ok: false, outcome, error_message: errorMessage, next_required_manual_action: nextAction },\n    },\n  }];\n}\n\nif (!allowed.has(action)) {\n  return invalid(\"invalid_action\", \"action must be one of: \" + Array.from(allowed).join(\", \"), \"Send action=approve, reject, or revise_with_notes.\");\n}\nif (!draft) {\n  const msg = requestedDraftId\n    ? 'draft_id \"' + requestedDraftId + '\" not found in Drafts'\n    : \"No Drafts row has status=ready_for_approval\";\n  return invalid(\"no_valid_draft\", msg, \"Run MVP 6 first, or pass a valid draft_id.\");\n}\n\nconst status = lc(draft.status);\nif (action === \"approve\" && status !== \"ready_for_approval\" && status !== \"approved\") {\n  return invalid(\n    \"draft_not_ready_for_approval\",\n    \"Draft \" + draft.draft_id + \" has status=\" + (draft.status || \"(blank)\") + \"; approve requires ready_for_approval or approved\",\n    \"Run MVP 6 review first, or use revise_with_notes only for editable drafts.\",\n  );\n}\nif (action === \"reject\" && status !== \"ready_for_approval\") {\n  return invalid(\n    \"draft_not_ready_for_approval\",\n    \"Draft \" + draft.draft_id + \" has status=\" + (draft.status || \"(blank)\") + \"; reject requires ready_for_approval\",\n    \"Run MVP 6 review first, or use revise_with_notes only for editable drafts.\",\n  );\n}\nif (action === \"revise_with_notes\") {\n  if (!revisionNotes) {\n    return invalid(\"missing_revision_notes\", \"revise_with_notes requires user_revision_notes\", \"Add user_revision_notes and trigger approval again.\");\n  }\n  if (status === \"approved\" || status === \"rejected\") {\n    return invalid(\"draft_not_editable\", \"Draft \" + draft.draft_id + \" is \" + draft.status + \"; it is no longer editable\", \"Create or regenerate a new draft instead.\");\n  }\n}\n\nconst draftUpdate = {\n  draft_id: draft.draft_id,\n  job_url: jobUrl,\n  normalized_job_url: normalized,\n  contact_id: valueFrom(draft.contact_id),\n  company,\n  role_title: roleTitle,\n  contact_name: contactName,\n  contact_title: contactTitle,\n  email_subject: String(draft.email_subject || \"\"),\n  email_body: String(draft.email_body || \"\"),\n  linkedin_note: String(draft.linkedin_note || \"\"),\n  too_ai_score: draft.too_ai_score ?? \"\",\n  too_long_score: draft.too_long_score ?? \"\",\n  generic_score: draft.generic_score ?? \"\",\n  specificity_score: draft.specificity_score ?? \"\",\n  status: draft.status || \"\",\n  approved_by_user: bool(draft.approved_by_user),\n  revision_count: draft.revision_count ?? \"\",\n  user_revision_notes: String(draft.user_revision_notes || \"\"),\n  created_at: draft.created_at || nowIso,\n  updated_at: nowIso,\n};\n\nlet jobsStatusUpdate = \"\";\nlet createSendQueue = false;\nlet createLinkedIn = false;\nlet sendQueueDuplicate = false;\nlet linkedinDuplicate = false;\n\nconst draftVersion = valueFrom(draft.updated_at, draft.revision_count, nowIso);\nconst sendId = \"send_\" + stableHash([draft.draft_id, normalized, draft.contact_id, recipientEmail, draftVersion].join(\"|\"));\nconst linkedinActionId = \"li_\" + stableHash([draft.draft_id, normalized, draft.contact_id, linkedinUrl, draftVersion].join(\"|\"));\nfunction isActiveSendQueueStatus(status) {\n  const s = lc(status);\n  return ![\"\", \"canceled\", \"sent\", \"test_sent\", \"test_superseded\", \"failed\"].includes(s);\n}\n\nconst display = {\n  company,\n  role_title: roleTitle,\n  job_url: jobUrl,\n  contact_name: contactName,\n  contact_title: contactTitle,\n  recipient_email: recipientEmail,\n  linkedin_url: linkedinUrl,\n  email_subject: draftUpdate.email_subject,\n  email_body: draftUpdate.email_body,\n  linkedin_note: draftUpdate.linkedin_note,\n  too_ai_score: draftUpdate.too_ai_score,\n  too_long_score: draftUpdate.too_long_score,\n  generic_score: draftUpdate.generic_score,\n  specificity_score: draftUpdate.specificity_score,\n};\n\nif (action === \"approve\") {\n  draftUpdate.status = \"approved\";\n  draftUpdate.approved_by_user = true;\n  jobsStatusUpdate = \"draft_approved\";\n  log(\"Draft approved: \" + draft.draft_id, true, \"\", \"Review the SendQueue preview, then use the Dashboard real-send confirmation when ready.\");\n\n  if (recipientEmail) {\n    sendQueueDuplicate = sendRows.some((r) =>\n      isActiveSendQueueStatus(r.status) &&\n      (\n        lc(r.send_id) === lc(sendId) ||\n        (lc(r.normalized_job_url) === lc(normalized) &&\n          lc(r.contact_id) === lc(draft.contact_id) &&\n          lc(r.recipient_email) === lc(recipientEmail))\n      )\n    );\n    if (sendQueueDuplicate) {\n      log(\"Duplicate SendQueue skipped for draft \" + draft.draft_id, true, \"\", \"Review the existing SendQueue row if needed.\");\n    } else {\n      createSendQueue = true;\n      log(\"SendQueue row created for draft \" + draft.draft_id, true, \"\", \"Use the Dashboard real-send confirmation to send, or debug test send if needed.\");\n    }\n  } else {\n    log(\"SendQueue row not created for draft \" + draft.draft_id + \": no recipient email\", true, \"\", \"Use LinkedIn manually if a LinkedIn URL exists, or enrich an email later.\");\n  }\n\n  if (linkedinUrl) {\n    linkedinDuplicate = linkedinRows.some((r) =>\n      lc(r.normalized_job_url) === lc(normalized) &&\n      lc(r.contact_id) === lc(draft.contact_id) &&\n      lc(r.linkedin_note) === lc(draftUpdate.linkedin_note) &&\n      ![\"canceled\", \"manual_sent\", \"sent\"].includes(lc(r.status))\n    );\n    if (linkedinDuplicate) {\n      log(\"Duplicate LinkedInActionBank skipped for draft \" + draft.draft_id, true, \"\", \"Use the existing LinkedInActionBank row.\");\n    } else {\n      createLinkedIn = true;\n      log(\"LinkedInActionBank row created for draft \" + draft.draft_id, true, \"\", \"Open LinkedInActionBank and send the note manually only.\");\n    }\n  } else {\n    log(\"LinkedInActionBank row not created for draft \" + draft.draft_id + \": no LinkedIn URL\", true, \"\", \"No LinkedIn action needed unless a LinkedIn URL is enriched later.\");\n  }\n} else if (action === \"reject\") {\n  draftUpdate.status = \"rejected\";\n  draftUpdate.approved_by_user = false;\n  draftUpdate.user_revision_notes = revisionNotes;\n  jobsStatusUpdate = \"draft_rejected\";\n  log(\"Draft rejected: \" + draft.draft_id, true, \"\", \"No sending or LinkedIn rows were created.\");\n} else {\n  draftUpdate.status = \"needs_user_revision\";\n  draftUpdate.approved_by_user = false;\n  draftUpdate.user_revision_notes = revisionNotes;\n  jobsStatusUpdate = \"draft_needs_revision\";\n  log(\"Draft marked needs_user_revision: \" + draft.draft_id, true, \"\", \"For now, rerun MVP 5 with force_regenerate=true or build the revision subflow later.\");\n}\n\nconst sendQueueRow = {\n  send_id: sendId,\n  job_url: jobUrl,\n  normalized_job_url: normalized,\n  contact_id: valueFrom(draft.contact_id),\n  recipient_email: recipientEmail,\n  email_subject: draftUpdate.email_subject,\n  email_body: draftUpdate.email_body,\n  send_at: \"\",\n  timezone,\n  status: \"approved_waiting_schedule\",\n  sent_at: \"\",\n  test_mode: true,\n  error_message: \"\",\n};\n\nconst linkedinRow = {\n  linkedin_action_id: linkedinActionId,\n  job_url: jobUrl,\n  normalized_job_url: normalized,\n  contact_id: valueFrom(draft.contact_id),\n  company,\n  role_title: roleTitle,\n  contact_name: contactName,\n  contact_title: contactTitle,\n  linkedin_url: linkedinUrl,\n  linkedin_note: draftUpdate.linkedin_note,\n  status: \"ready_manual_send\",\n  manual_sent_checkbox: false,\n  created_at: nowIso,\n  sent_at: \"\",\n  notes: \"Prepared by approval workflow. Manual LinkedIn send only.\",\n};\n\nreturn [{\n  json: {\n    valid: true,\n    response_code: 200,\n    outcome: action,\n    ...draftUpdate,\n    jobs_status_update: jobsStatusUpdate,\n    create_sendqueue: createSendQueue,\n    create_linkedin: createLinkedIn,\n    sendqueue_duplicate: sendQueueDuplicate,\n    linkedin_duplicate: linkedinDuplicate,\n    sendqueue_row: sendQueueRow,\n    linkedin_row: linkedinRow,\n    logs,\n    response: {\n      ok: true,\n      outcome: action,\n      draft_id: draft.draft_id,\n      draft_status: draftUpdate.status,\n      jobs_status: jobsStatusUpdate,\n      created_sendqueue: createSendQueue,\n      skipped_duplicate_sendqueue: sendQueueDuplicate,\n      created_linkedin_action: createLinkedIn,\n      skipped_duplicate_linkedin_action: linkedinDuplicate,\n      review: display,\n      next_required_manual_action:\n        action === \"approve\"\n          ? \"Confirm the Dashboard preview, then use Approve REAL send when ready.\"\n          : action === \"reject\"\n            ? \"No sending rows were created.\"\n            : \"Regenerate/revise the draft later, then rerun MVP 6 before approving.\",\n    },\n  },\n}];\n"
+      },
+      "id": "c7000000-0000-4000-8000-000000000008",
+      "name": "Build Approval Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c7000000-0000-4000-8000-000000000009-c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000009",
+      "name": "IF Valid Approval",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Drafts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "draft_id": "={{ $('Build Approval Decision').first().json.draft_id }}",
+            "job_url": "={{ $('Build Approval Decision').first().json.job_url }}",
+            "normalized_job_url": "={{ $('Build Approval Decision').first().json.normalized_job_url }}",
+            "contact_id": "={{ $('Build Approval Decision').first().json.contact_id }}",
+            "company": "={{ $('Build Approval Decision').first().json.company }}",
+            "role_title": "={{ $('Build Approval Decision').first().json.role_title }}",
+            "contact_name": "={{ $('Build Approval Decision').first().json.contact_name }}",
+            "contact_title": "={{ $('Build Approval Decision').first().json.contact_title }}",
+            "email_subject": "={{ $('Build Approval Decision').first().json.email_subject }}",
+            "email_body": "={{ $('Build Approval Decision').first().json.email_body }}",
+            "linkedin_note": "={{ $('Build Approval Decision').first().json.linkedin_note }}",
+            "too_ai_score": "={{ $('Build Approval Decision').first().json.too_ai_score }}",
+            "too_long_score": "={{ $('Build Approval Decision').first().json.too_long_score }}",
+            "generic_score": "={{ $('Build Approval Decision').first().json.generic_score }}",
+            "specificity_score": "={{ $('Build Approval Decision').first().json.specificity_score }}",
+            "status": "={{ $('Build Approval Decision').first().json.status }}",
+            "approved_by_user": "={{ $('Build Approval Decision').first().json.approved_by_user }}",
+            "revision_count": "={{ $('Build Approval Decision').first().json.revision_count }}",
+            "user_revision_notes": "={{ $('Build Approval Decision').first().json.user_revision_notes }}",
+            "created_at": "={{ $('Build Approval Decision').first().json.created_at }}",
+            "updated_at": "={{ $('Build Approval Decision').first().json.updated_at }}"
+          },
+          "matchingColumns": [
+            "draft_id"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000a",
+      "name": "Update Drafts Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        300,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Jobs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "normalized_job_url": "={{ $('Build Approval Decision').first().json.normalized_job_url }}",
+            "status": "={{ $('Build Approval Decision').first().json.jobs_status_update }}"
+          },
+          "matchingColumns": [
+            "normalized_job_url"
+          ]
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000b",
+      "name": "Update Jobs Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        500,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c7000000-0000-4000-8000-00000000000c-c1",
+              "leftValue": "={{ $('Build Approval Decision').first().json.create_sendqueue }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000c",
+      "name": "IF Create SendQueue",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SendQueue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "send_id": "={{ $('Build Approval Decision').first().json.sendqueue_row.send_id }}",
+            "job_url": "={{ $('Build Approval Decision').first().json.sendqueue_row.job_url }}",
+            "normalized_job_url": "={{ $('Build Approval Decision').first().json.sendqueue_row.normalized_job_url }}",
+            "contact_id": "={{ $('Build Approval Decision').first().json.sendqueue_row.contact_id }}",
+            "recipient_email": "={{ $('Build Approval Decision').first().json.sendqueue_row.recipient_email }}",
+            "email_subject": "={{ $('Build Approval Decision').first().json.sendqueue_row.email_subject }}",
+            "email_body": "={{ $('Build Approval Decision').first().json.sendqueue_row.email_body }}",
+            "send_at": "={{ $('Build Approval Decision').first().json.sendqueue_row.send_at }}",
+            "timezone": "={{ $('Build Approval Decision').first().json.sendqueue_row.timezone }}",
+            "status": "={{ $('Build Approval Decision').first().json.sendqueue_row.status }}",
+            "sent_at": "={{ $('Build Approval Decision').first().json.sendqueue_row.sent_at }}",
+            "test_mode": "={{ $('Build Approval Decision').first().json.sendqueue_row.test_mode }}",
+            "error_message": "={{ $('Build Approval Decision').first().json.sendqueue_row.error_message }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000d",
+      "name": "Append SendQueue Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        900,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c7000000-0000-4000-8000-00000000000e-c1",
+              "leftValue": "={{ $('Build Approval Decision').first().json.create_linkedin }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000e",
+      "name": "IF Create LinkedInAction",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "LinkedInActionBank",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "linkedin_action_id": "={{ $('Build Approval Decision').first().json.linkedin_row.linkedin_action_id }}",
+            "job_url": "={{ $('Build Approval Decision').first().json.linkedin_row.job_url }}",
+            "normalized_job_url": "={{ $('Build Approval Decision').first().json.linkedin_row.normalized_job_url }}",
+            "contact_id": "={{ $('Build Approval Decision').first().json.linkedin_row.contact_id }}",
+            "company": "={{ $('Build Approval Decision').first().json.linkedin_row.company }}",
+            "role_title": "={{ $('Build Approval Decision').first().json.linkedin_row.role_title }}",
+            "contact_name": "={{ $('Build Approval Decision').first().json.linkedin_row.contact_name }}",
+            "contact_title": "={{ $('Build Approval Decision').first().json.linkedin_row.contact_title }}",
+            "linkedin_url": "={{ $('Build Approval Decision').first().json.linkedin_row.linkedin_url }}",
+            "linkedin_note": "={{ $('Build Approval Decision').first().json.linkedin_row.linkedin_note }}",
+            "status": "={{ $('Build Approval Decision').first().json.linkedin_row.status }}",
+            "manual_sent_checkbox": "={{ $('Build Approval Decision').first().json.linkedin_row.manual_sent_checkbox }}",
+            "created_at": "={{ $('Build Approval Decision').first().json.linkedin_row.created_at }}",
+            "sent_at": "={{ $('Build Approval Decision').first().json.linkedin_row.sent_at }}",
+            "notes": "={{ $('Build Approval Decision').first().json.linkedin_row.notes }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-00000000000f",
+      "name": "Append LinkedInActionBank Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1300,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// MVP 7 - Draft Approval: emit one item per log row.\nconst decision = $(\"Build Approval Decision\").first().json;\nreturn (decision.logs || []).map((row) => ({ json: row }));\n"
+      },
+      "id": "c7000000-0000-4000-8000-000000000010",
+      "name": "Build Logs Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "{{GOOGLE_SHEET_ID}}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "job_url": "={{ $json.job_url }}",
+            "normalized_job_url": "={{ $json.normalized_job_url }}",
+            "action_taken": "={{ $json.action_taken }}",
+            "success": "={{ $json.success }}",
+            "error_message": "={{ $json.error_message }}",
+            "next_required_manual_action": "={{ $json.next_required_manual_action }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c7000000-0000-4000-8000-000000000011",
+      "name": "Append Logs Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        1700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Build Approval Decision').first().json.response }}",
+        "options": {
+          "responseCode": "={{ $('Build Approval Decision').first().json.response_code }}"
+        }
+      },
+      "id": "c7000000-0000-4000-8000-000000000012",
+      "name": "Respond Approval",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1900,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Approval Trigger Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Approval Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Approval Input": {
+      "main": [
+        [
+          {
+            "node": "Read All Drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read All Drafts": {
+      "main": [
+        [
+          {
+            "node": "Read All Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read All Jobs": {
+      "main": [
+        [
+          {
+            "node": "Read All Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read All Contacts": {
+      "main": [
+        [
+          {
+            "node": "Read SendQueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read SendQueue": {
+      "main": [
+        [
+          {
+            "node": "Read LinkedInActionBank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read LinkedInActionBank": {
+      "main": [
+        [
+          {
+            "node": "Build Approval Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Approval Decision": {
+      "main": [
+        [
+          {
+            "node": "IF Valid Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Valid Approval": {
+      "main": [
+        [
+          {
+            "node": "Update Drafts Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Drafts Row": {
+      "main": [
+        [
+          {
+            "node": "Update Jobs Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Jobs Status": {
+      "main": [
+        [
+          {
+            "node": "IF Create SendQueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Create SendQueue": {
+      "main": [
+        [
+          {
+            "node": "Append SendQueue Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Create LinkedInAction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append SendQueue Row": {
+      "main": [
+        [
+          {
+            "node": "IF Create LinkedInAction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Create LinkedInAction": {
+      "main": [
+        [
+          {
+            "node": "Append LinkedInActionBank Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append LinkedInActionBank Row": {
+      "main": [
+        [
+          {
+            "node": "Build Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Append Logs Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Logs Rows": {
+      "main": [
+        [
+          {
+            "node": "Respond Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "sanitized": true,
+    "note": "Credentials, sheet IDs, live webhooks, and personal data removed."
+  },
+  "versionId": null,
+  "triggerCount": 0,
+  "tags": [
+    "public-template"
+  ]
+}
