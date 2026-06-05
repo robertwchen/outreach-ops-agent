@@ -10,16 +10,20 @@ Video walkthrough: Coming soon
 
 Screenshots:
 
-* Dashboard: Coming soon
-  ![Dashboard placeholder](screenshots/dashboard-placeholder.png)
-* n8n workflow: Coming soon
-  ![n8n workflow placeholder](screenshots/n8n-workflow-placeholder.png)
-* Clay selected-person table: Coming soon
-  ![Clay table placeholder](screenshots/clay-table-placeholder.png)
-* Draft review flow: Coming soon
-  ![Draft review placeholder](screenshots/draft-review-placeholder.png)
-* SendQueue safety gate: Coming soon
-  ![SendQueue placeholder](screenshots/sendqueue-placeholder.png)
+* Dashboard
+  ![Dashboard](screenshots/dashboard-placeholder.png)
+* n8n workflow overview
+  ![n8n workflow overview](screenshots/n8n-workflow-placeholder.png)
+* Lead Research Worker
+  ![Lead Research Worker](screenshots/lead-research-worker.png)
+* Clay selected-person table
+  ![Clay selected-person table](screenshots/clay-table-placeholder.png)
+* Draft review flow
+  ![Draft review flow](screenshots/draft-review-placeholder.png)
+* SendQueue safety gate
+  ![SendQueue safety gate](screenshots/sendqueue-placeholder.png)
+* LinkedInActionBank manual note
+  ![LinkedInActionBank manual note](screenshots/linkedin-action-bank.png)
 
 ## What It Does
 
@@ -159,4 +163,3 @@ Credentials, live webhook URLs, Google Sheet IDs, Clay URLs, and personal data w
 This public version is intentionally incomplete in one way: it does not include secrets, credentials, production logs, real contacts, live Sheet IDs, live webhook URLs, Clay workspace links, or a real resume PDF.
 
 Read [SECURITY.md](SECURITY.md) before making changes.
-

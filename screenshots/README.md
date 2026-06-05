@@ -1,20 +1,15 @@
-# Screenshots To Capture Later
+# Screenshots
 
-Use fake data or blur private values before adding screenshots.
+These screenshots use fake data and sanitized workflow exports.
 
-* Google Sheets Dashboard row from job URL to `ready_for_review`
-* n8n workflow overview
-* Lead Research Worker
-* Clay selected-person enrichment table with fake data
-* Draft review row
-* SendQueue approval safety state
-* LinkedInActionBank manual note
+Included:
 
-Placeholder image paths already referenced by the README:
+* `dashboard-placeholder.png`: Google Sheets Dashboard row from job URL to `ready_for_review`
+* `n8n-workflow-placeholder.png`: n8n workflow overview from the sanitized export
+* `lead-research-worker.png`: Lead Research Worker from the sanitized export
+* `clay-table-placeholder.png`: Clay selected-person enrichment table with fake data
+* `draft-review-placeholder.png`: Draft review row
+* `sendqueue-placeholder.png`: SendQueue approval safety state
+* `linkedin-action-bank.png`: LinkedInActionBank manual note
 
-* `screenshots/dashboard-placeholder.png`
-* `screenshots/n8n-workflow-placeholder.png`
-* `screenshots/clay-table-placeholder.png`
-* `screenshots/draft-review-placeholder.png`
-* `screenshots/sendqueue-placeholder.png`
-
+Do not replace these with production screenshots unless private values are removed or blurred.
