@@ -1,33 +1,65 @@
 # Architecture
 
-Outreach Ops Agent is a queue-based outreach system. Google Sheets holds state. n8n moves rows between states. Clay enriches work emails. Gmail only sends after approval. LinkedIn stays manual.
+A queue-based outreach system. Google Sheets holds state. n8n moves rows between states. Clay enriches work emails. Gmail sends only after approval. LinkedIn stays manual.
 
-## Pipeline
+## System
+
+Each box below is owned by one system. Sheets is the control plane. n8n reads and writes rows. Clay, Gmail, and LinkedIn sit at the edges.
 
 ```mermaid
-sequenceDiagram
-  participant Sheet as Google Sheets Dashboard
-  participant N8N as n8n
-  participant Agent as Lead Research Worker
-  participant Clay as Clay
-  participant Gmail as Gmail
-  participant User as User
+flowchart TB
+  subgraph user[User]
+    dash[Dashboard sheet]
+    review[Review and approve]
+  end
 
-  Sheet->>N8N: POST job URL
-  N8N->>N8N: scrape and extract job
-  N8N->>Sheet: upsert Jobs row
-  N8N->>Agent: queue one lead research job
-  Agent->>Agent: find evidence-backed people
-  Agent->>Clay: one selected-person row per person
-  Clay->>Clay: Work Email waterfall
-  Clay->>N8N: callback with Work Email
-  N8N->>Sheet: write Contacts
-  User->>N8N: continue pipeline
-  N8N->>Sheet: rank, draft, review
-  User->>N8N: approve
-  N8N->>Sheet: queue scheduled email
-  N8N->>Gmail: send only when approved and due
+  subgraph n8n[n8n]
+    intake[Job intake]
+    worker[Lead research worker]
+    callback[Clay callback handler]
+    gen[Rank, draft, anti-AI review]
+    sched[SendQueue scheduler]
+  end
+
+  subgraph clay[Clay]
+    waterfall[Work Email waterfall]
+  end
+
+  subgraph sheets[Google Sheets]
+    jobs[Jobs]
+    contacts[Contacts]
+    drafts[Drafts]
+    queue[SendQueue]
+    bank[LinkedInActionBank]
+  end
+
+  subgraph gmail[Gmail]
+    send[Send]
+  end
+
+  subgraph linkedin[LinkedIn]
+    manual[Send by hand]
+  end
+
+  dash --> jobs
+  jobs --> intake --> worker --> waterfall
+  waterfall -->|Work Email exists| callback
+  waterfall -->|no email| bank
+  callback --> contacts --> gen --> drafts --> review
+  review -->|email approved| queue
+  queue --> sched -->|approved and due| send
+  review -->|note| bank --> manual
+
+  classDef edge fill:#ececec,stroke:#b0b0b0,color:#1f1f1f;
+  class waterfall,send,manual edge;
 ```
+
+## Safety Gates
+
+* Clay calls back only when a Work Email exists. No email means the job drops to the LinkedIn bank.
+* Email reaches the SendQueue only after you approve the draft.
+* The scheduler picks up approved and due rows. It cannot approve a row itself.
+* LinkedIn notes are never sent automatically. They wait in the bank for you.
 
 ## State Model
 

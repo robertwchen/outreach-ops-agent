@@ -23,34 +23,25 @@ Screenshots:
 
 ## What It Does
 
-The pipeline starts from a job URL in Google Sheets and ends with reviewed outreach ready to send. Email can only send after explicit approval. LinkedIn stays manual.
-
-Flow:
+A job URL goes in. Reviewed outreach comes out. Email sends only after you approve it. LinkedIn stays manual.
 
 ```mermaid
-flowchart TD
-  A["Google Sheets Dashboard: job URL"] --> B["n8n job intake"]
-  B --> C["Scrape and extract job"]
-  C --> D["Jobs tab: lead_research_queued"]
-  D --> E["Async lead research worker"]
-  E --> F["AI agent finds evidence-backed people"]
-  F --> G["n8n sends one selected-person row per lead to Clay"]
-  G --> H["Clay Work Email waterfall"]
-  H --> I["Clay HTTP callback to n8n"]
-  I --> J["Contacts tab"]
-  J --> K["Ranking"]
-  K --> L["Draft generation"]
-  L --> M["Anti-AI review"]
-  M --> N["Manual approval"]
-  N --> O["Gmail SendQueue schedules after approval"]
-  N --> P["LinkedInActionBank manual note"]
+flowchart LR
+  user([User]) -->|paste job URL| sheets[(Google Sheets)]
+  sheets --> intake[n8n intake]
+  intake --> worker[Lead research worker]
+  worker --> clay[Clay email enrichment]
+  clay -->|Work Email found| draft["n8n callback<br/>draft + review"]
+  clay -->|no email| bank[LinkedIn manual bank]
+  draft -->|email approved| send["SendQueue to Gmail<br/>approved rows only"]
+  draft -->|optional note| bank
 ```
 
-## Why This Project Matters
+The two branches out of Clay are the main safety gates. Clay only calls back when a Work Email exists. Real email only moves to the SendQueue after you approve it. Everything else falls back to LinkedIn, which you send by hand.
 
-This project connects a lot of moving parts into one working system: scraping, AI research, email enrichment, Google Sheets as the control plane, n8n orchestration, Clay enrichment, Gmail scheduling, and manual approval.
+## The Hard Part
 
-The hard part is not making one draft. The hard part is keeping the whole path accountable. A selected person needs evidence. Clay needs one clean row per person. A callback needs to land in the right job. A draft needs review. A real email needs an approval gate. This project is about those handoffs.
+Writing one draft is easy. Keeping the whole path accountable is not. A selected person needs evidence. Clay needs one clean row per person. A callback has to land on the right job. A draft has to be reviewed. A real email needs an approval gate before it goes out. Most of the work here is in those handoffs, not the AI.
 
 ## Daily Workflow
 
